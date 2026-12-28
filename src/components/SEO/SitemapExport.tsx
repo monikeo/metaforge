@@ -106,7 +106,7 @@ export default function SitemapExport() {
               <button
                 disabled={!xmlContent}
                 onClick={handleDownload}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition flex items-center gap-1.5 shadow-md touch-target sm:min-h-0 sm:min-w-0"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-550 text-white transition flex items-center gap-1.5 shadow-md touch-target sm:min-h-0 sm:min-w-0"
               >
                 <Download className="w-3.5 h-3.5" />
                 Download sitemap.xml

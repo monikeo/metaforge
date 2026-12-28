@@ -26,8 +26,10 @@ export default function SeoPreviewCard({ file }: SeoPreviewCardProps) {
           <span className="text-xs font-bold text-white">Live Search & Social Simulator</span>
         </div>
 
-        <div className="flex bg-neutral-950 p-0.5 rounded-lg border border-neutral-800 text-[11px]">
+        <div role="group" aria-label="Preview on" className="flex bg-neutral-950 p-0.5 rounded-lg border border-neutral-800 text-[11px]">
           <button
+            type="button"
+            aria-pressed={platform === 'google'}
             onClick={() => setPlatform('google')}
             className={`px-2.5 py-1 rounded-md font-medium transition ${
               platform === 'google' ? 'bg-neutral-800 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
@@ -36,6 +38,8 @@ export default function SeoPreviewCard({ file }: SeoPreviewCardProps) {
             Google
           </button>
           <button
+            type="button"
+            aria-pressed={platform === 'twitter'}
             onClick={() => setPlatform('twitter')}
             className={`px-2.5 py-1 rounded-md font-medium transition ${
               platform === 'twitter' ? 'bg-neutral-800 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
@@ -44,6 +48,8 @@ export default function SeoPreviewCard({ file }: SeoPreviewCardProps) {
             X (Twitter)
           </button>
           <button
+            type="button"
+            aria-pressed={platform === 'facebook'}
             onClick={() => setPlatform('facebook')}
             className={`px-2.5 py-1 rounded-md font-medium transition ${
               platform === 'facebook' ? 'bg-neutral-800 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
@@ -79,6 +85,7 @@ export default function SeoPreviewCard({ file }: SeoPreviewCardProps) {
                 <img
                   src={previewImgUrl}
                   alt={file.seoData?.altText || file.name}
+                decoding="async"
                   className="w-full h-full object-cover"
                 />
                 <span className="absolute bottom-1 right-1 px-1 rounded bg-black/75 text-[9px] font-mono text-white">
@@ -99,6 +106,7 @@ export default function SeoPreviewCard({ file }: SeoPreviewCardProps) {
               <img
                 src={previewImgUrl}
                 alt={file.seoData?.altText || file.name}
+                decoding="async"
                 className="w-full h-full object-cover"
               />
             </div>
@@ -117,6 +125,7 @@ export default function SeoPreviewCard({ file }: SeoPreviewCardProps) {
               <img
                 src={previewImgUrl}
                 alt={file.seoData?.altText || file.name}
+                decoding="async"
                 className="w-full h-full object-cover"
               />
             </div>

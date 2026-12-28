@@ -125,7 +125,7 @@ export default function AIGeneratorPanel({ fileId }: AIGeneratorPanelProps) {
         <button
           onClick={handleAnalyze}
           disabled={isLoading || !aiEnabled || !geminiApiKey || isProcessing}
-          className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white shadow-md disabled:opacity-50 transition flex items-center gap-1.5"
+          className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-550 text-white shadow-md disabled:opacity-50 transition flex items-center gap-1.5"
         >
           {isLoading ? (
             <>

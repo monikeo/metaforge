@@ -99,7 +99,7 @@ export default function Header() {
         {isProcessing ? (
           <div className="absolute top-full left-3 right-3 md:static flex items-center justify-center gap-2 px-3 py-1.5 rounded-full bg-purple-950/60 border border-purple-500/40 text-purple-200 text-xs mx-auto min-w-0">
             <div className="w-2 h-2 shrink-0 rounded-full bg-purple-400 animate-ping" />
-            <span role="status" className="truncate max-w-[180px] sm:max-w-none">{processingMessage || 'Processing in-memory...'}</span>
+            <span role="status" aria-live="off" className="truncate max-w-[180px] sm:max-w-none">{processingMessage || 'Processing in-memory...'}</span>
             {batchRunning && (
               <button
                 type="button"
@@ -164,7 +164,7 @@ export default function Header() {
               <div className="min-[1440px]:hidden flex items-center">
                 <button
                   onClick={() => setMobileQuickActionsOpen(true)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-neutral-900 border border-neutral-800 text-neutral-200 hover:text-white hover:bg-neutral-850 transition touch-target"
+                  className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-neutral-900 border border-neutral-800 text-neutral-200 hover:text-white hover:bg-neutral-850 transition touch-target"
                   title="Open batch actions menu"
                 >
                   <Zap className="w-3.5 h-3.5 text-neutral-400" />
@@ -231,7 +231,7 @@ export default function Header() {
               <button
                 aria-label="Close quick actions"
                 onClick={() => setMobileQuickActionsOpen(false)}
-                className="p-1 rounded-lg text-neutral-400 hover:text-white"
+                className="p-1 min-w-11 flex items-center justify-center rounded-lg text-neutral-400 hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>

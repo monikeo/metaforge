@@ -47,7 +47,7 @@ export default function MetadataCompareView() {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-8 text-center max-w-md mx-auto min-h-[50vh]">
         <GitCompare className="w-12 h-12 text-neutral-600 mb-3" />
-        <h3 className="text-base font-bold text-white">Compare Requires 2+ Images</h3>
+        <h1 className="text-base font-bold text-white">Compare Requires 2+ Images</h1>
         <p className="text-xs text-neutral-400 mt-1 leading-relaxed">
           Please upload or import at least two images into MetaForge to run side-by-side metadata comparisons, diff transfers, and direct editing.
         </p>
@@ -190,12 +190,13 @@ export default function MetadataCompareView() {
             <span className="text-xs font-bold uppercase tracking-wider text-purple-400">Asset A</span>
             <div className="flex items-center gap-2">
               <select
+                aria-label="Image for Asset A"
                 value={fileA?.id}
                 onChange={(e) => setCompareFile(0, e.target.value)}
                 className="px-2.5 py-1.5 bg-neutral-950 border border-neutral-800 rounded-lg text-xs text-neutral-200 focus:outline-none min-h-[36px] max-w-[180px] truncate"
               >
                 {files.map((f) => (
-                  <option key={f.id} value={f.id}>{f.name}</option>
+                  <option key={f.id} value={f.id} disabled={f.id === fileB?.id}>{f.name}</option>
                 ))}
               </select>
               {fileA && (
@@ -214,7 +215,7 @@ export default function MetadataCompareView() {
           <div className="h-36 sm:h-44 rounded-xl overflow-hidden bg-black flex items-center justify-center border border-neutral-800">
             {fileA && (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={fileA.thumbnailUrl} alt={fileA.name} className="h-full object-contain" />
+              <img src={fileA.thumbnailUrl} alt={fileA.name} decoding="async" className="h-full object-contain" />
             )}
           </div>
           <span className="text-xs font-mono text-neutral-300 truncate font-semibold">{fileA?.name}</span>
@@ -226,12 +227,13 @@ export default function MetadataCompareView() {
             <span className="text-xs font-bold uppercase tracking-wider text-purple-400">Asset B</span>
             <div className="flex items-center gap-2">
               <select
+                aria-label="Image for Asset B"
                 value={fileB?.id}
                 onChange={(e) => setCompareFile(1, e.target.value)}
                 className="px-2.5 py-1.5 bg-neutral-950 border border-neutral-800 rounded-lg text-xs text-neutral-200 focus:outline-none min-h-[36px] max-w-[180px] truncate"
               >
                 {files.map((f) => (
-                  <option key={f.id} value={f.id}>{f.name}</option>
+                  <option key={f.id} value={f.id} disabled={f.id === fileA?.id}>{f.name}</option>
                 ))}
               </select>
               {fileB && (
@@ -250,7 +252,7 @@ export default function MetadataCompareView() {
           <div className="h-36 sm:h-44 rounded-xl overflow-hidden bg-black flex items-center justify-center border border-neutral-800">
             {fileB && (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={fileB.thumbnailUrl} alt={fileB.name} className="h-full object-contain" />
+              <img src={fileB.thumbnailUrl} alt={fileB.name} decoding="async" className="h-full object-contain" />
             )}
           </div>
           <span className="text-xs font-mono text-neutral-300 truncate font-semibold">{fileB?.name}</span>
@@ -301,7 +303,7 @@ export default function MetadataCompareView() {
                         initialValue: initialValue(field, fileA, valA)
                       })}
                       title={`Edit ${field.key} on Asset A`}
-                      className="p-1 rounded text-neutral-500 hover:text-purple-400 hover:bg-neutral-800 shrink-0"
+                      className="p-1.5 rounded text-neutral-500 hover:text-purple-400 hover:bg-neutral-800 shrink-0"
                     >
                       <Edit2 className="w-3 h-3" />
                     </button>
@@ -352,7 +354,7 @@ export default function MetadataCompareView() {
                         initialValue: initialValue(field, fileB, valB)
                       })}
                       title={`Edit ${field.key} on Asset B`}
-                      className="p-1 rounded text-neutral-500 hover:text-purple-400 hover:bg-neutral-800 shrink-0"
+                      className="p-1.5 rounded text-neutral-500 hover:text-purple-400 hover:bg-neutral-800 shrink-0"
                     >
                       <Edit2 className="w-3 h-3" />
                     </button>

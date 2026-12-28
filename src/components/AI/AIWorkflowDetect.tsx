@@ -6,6 +6,9 @@ import React, { useState } from 'react';
 import { AiWorkflowInfo } from '@/lib/types';
 import { Bot, Copy, Check, ChevronDown, ChevronRight, Terminal, Sparkles, Cpu } from 'lucide-react';
 
+/** Laying out megabytes of text would freeze the page. Copy Parameters always copies everything. */
+const RAW_PREVIEW = 100000;
+
 interface AIWorkflowDetectProps {
   workflow: AiWorkflowInfo;
 }
@@ -139,6 +142,7 @@ export default function AIWorkflowDetect({ workflow }: AIWorkflowDetectProps) {
         <div className="flex flex-col gap-1 border-t border-neutral-800/80 pt-2">
           <button
             onClick={() => setShowRaw(!showRaw)}
+            aria-expanded={showRaw}
             className="flex items-center justify-between text-xs text-neutral-400 hover:text-white py-1 px-1 rounded transition"
           >
             <span className="flex items-center gap-1.5 font-medium">
@@ -146,13 +150,14 @@ export default function AIWorkflowDetect({ workflow }: AIWorkflowDetectProps) {
               Inspect Raw Workflow Graph / Metadata
             </span>
             <span className="text-[10px] font-mono text-neutral-500">
-              {workflow.rawWorkflow.length} bytes
+              {workflow.rawWorkflow.length.toLocaleString('en-US')} characters
             </span>
           </button>
 
           {showRaw && (
             <div className="mt-1 max-h-48 overflow-auto p-3 rounded-xl bg-black border border-neutral-800 text-[11px] font-mono text-neutral-400 whitespace-pre-wrap select-all">
-              {workflow.rawWorkflow}
+              {workflow.rawWorkflow.slice(0, RAW_PREVIEW)}
+              {workflow.rawWorkflow.length > RAW_PREVIEW && <p className="mt-2 text-neutral-500 select-none">Showing the first {RAW_PREVIEW.toLocaleString('en-US')} characters. Copy Parameters copies all of it.</p>}
             </div>
           )}
         </div>

@@ -165,7 +165,7 @@ export default function BatchActionsModal({ isOpen, onClose }: BatchActionsModal
               <div className="flex items-center justify-between">
                 <label className="font-semibold text-neutral-300" htmlFor="batch-keywords">Keywords (Comma-separated)</label>
                 <div className="flex items-center gap-3 text-[11px]">
-                  <label className="flex items-center gap-1 cursor-pointer">
+                  <label className="flex items-center gap-1 min-h-6 cursor-pointer">
                     <input
                       type="radio"
                       name="kwMode"
@@ -175,7 +175,7 @@ export default function BatchActionsModal({ isOpen, onClose }: BatchActionsModal
                     />
                     <span className="text-neutral-400">Append</span>
                   </label>
-                  <label className="flex items-center gap-1 cursor-pointer">
+                  <label className="flex items-center gap-1 min-h-6 cursor-pointer">
                     <input
                       type="radio"
                       name="kwMode"
@@ -214,7 +214,7 @@ export default function BatchActionsModal({ isOpen, onClose }: BatchActionsModal
                 type="button"
                 disabled={isProcessing || !targetCount || !hasMetadataChanges}
                 onClick={handleApplyMetadata}
-                className="px-4 py-2 rounded-xl font-bold bg-purple-600 hover:bg-purple-500 text-white shadow-md flex items-center justify-center gap-1.5 touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
+                className="px-4 py-2 rounded-xl font-bold bg-purple-600 hover:bg-purple-550 text-white shadow-md flex items-center justify-center gap-1.5 touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" />
                 Apply to {targetCount} Files
@@ -262,7 +262,7 @@ export default function BatchActionsModal({ isOpen, onClose }: BatchActionsModal
                 type="button"
                 disabled={isProcessing || !targetCount || !template.trim() || !!renameError}
                 onClick={handleApplyRename}
-                className="px-4 py-2 rounded-xl font-bold bg-purple-600 hover:bg-purple-500 text-white shadow-md flex items-center justify-center gap-1.5 touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
+                className="px-4 py-2 rounded-xl font-bold bg-purple-600 hover:bg-purple-550 text-white shadow-md flex items-center justify-center gap-1.5 touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" />
                 Rename {targetCount} Files
@@ -317,7 +317,7 @@ export default function BatchActionsModal({ isOpen, onClose }: BatchActionsModal
                 type="button"
                 disabled={isProcessing || !targetCount || !aiReady}
                 onClick={handleGenerateSeo}
-                className="px-4 py-2 rounded-xl font-bold bg-purple-600 hover:bg-purple-500 text-white shadow-md flex items-center justify-center gap-1.5 touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
+                className="px-4 py-2 rounded-xl font-bold bg-purple-600 hover:bg-purple-550 text-white shadow-md flex items-center justify-center gap-1.5 touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 Generate for {targetCount} Files

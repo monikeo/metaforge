@@ -62,6 +62,7 @@ export default function RawHexViewer({ blob, fileName, fileSize }: RawHexViewerP
             <input
               type="text"
               placeholder="Search hex/ASCII..."
+              aria-label="Search hex dump"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               className="pl-8 pr-2.5 py-1 bg-neutral-950 border border-neutral-800 rounded-lg text-xs text-neutral-200 placeholder-neutral-600 focus:outline-none focus:border-neutral-600 w-36"
@@ -79,8 +80,8 @@ export default function RawHexViewer({ blob, fileName, fileSize }: RawHexViewerP
       </div>
 
       {/* Hex Stream Display */}
-      <div className="overflow-x-auto rounded-xl bg-black border border-neutral-800 p-3 font-mono text-[11px] leading-5 text-neutral-400 select-all max-h-96">
-        <div className="text-neutral-600 border-b border-neutral-900 pb-1 mb-1 font-semibold">
+      <div className="overflow-auto rounded-xl bg-black border border-neutral-800 p-3 font-mono text-[11px] leading-5 text-neutral-400 select-all whitespace-pre max-h-96" tabIndex={0} role="region" aria-label="Hex dump">
+        <div className="text-neutral-500 border-b border-neutral-900 pb-1 mb-1 font-semibold">
           OFFSET   00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  |ASCII DECODE|
         </div>
         {filteredLines.length > 0 ? (

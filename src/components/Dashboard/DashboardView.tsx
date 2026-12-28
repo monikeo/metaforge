@@ -3,6 +3,7 @@
 import React from 'react';
 import { useMetaForge } from '@/lib/store';
 import { formatBytes } from '@/lib/format';
+import Thumbnail from '@/components/Thumbnail';
 import { 
   Image as ImageIcon, 
   CheckCircle2, 
@@ -75,7 +76,7 @@ export default function DashboardView() {
 
           <button
             onClick={() => setCurrentView('studio')}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white transition shadow-lg"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-550 text-white transition shadow-lg"
           >
             <Layers className="w-3.5 h-3.5" />
             Open Studio Workstation
@@ -122,7 +123,7 @@ export default function DashboardView() {
           <div className="text-2xl sm:text-3xl font-bold font-mono text-white mt-1">
             {privacyCleaned}
           </div>
-          <span className="text-[10px] text-neutral-500 font-mono">Zero location leak</span>
+          <span className="text-[10px] text-neutral-500 font-mono">No privacy findings</span>
         </div>
 
         <div className="col-span-2 sm:col-span-1 p-4 rounded-2xl bg-neutral-900 border border-neutral-800 flex flex-col gap-1">
@@ -132,7 +133,7 @@ export default function DashboardView() {
           <div className={`text-2xl sm:text-3xl font-bold font-mono mt-1 ${gpsExposed ? 'text-rose-400' : 'text-white'}`}>
             {gpsExposed}
           </div>
-          <span className="text-[10px] text-neutral-500 font-mono">Action required</span>
+          <span className="text-[10px] text-neutral-500 font-mono">{gpsExposed ? 'Action required' : 'None found'}</span>
         </div>
       </div>
 
@@ -212,7 +213,7 @@ export default function DashboardView() {
           {files.length > 0 && (
             <button
               onClick={() => setCurrentView('studio')}
-              className="text-xs text-purple-400 hover:underline"
+              className="min-h-6 text-xs text-purple-400 hover:underline"
             >
               Open in Studio &rarr;
             </button>
@@ -233,14 +234,7 @@ export default function DashboardView() {
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-12 h-12 rounded-xl overflow-hidden bg-black shrink-0 border border-neutral-800">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={file.gridUrl ?? file.thumbnailUrl}
-                      alt={file.name}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-full h-full object-cover"
-                    />
+                    <Thumbnail file={file} />
                   </div>
                   <div className="flex flex-col min-w-0">
                     <span className="text-xs font-bold text-white truncate max-w-xs sm:max-w-md">
@@ -259,11 +253,11 @@ export default function DashboardView() {
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hidden sm:inline-block">
-                      Clean
+                      No GPS
                     </span>
                   )}
 
-                  {file.seoData?.title && (
+                  {file.seoData?.title && file.seoData?.altText && (
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30 hidden md:inline-block">
                       SEO Ready
                     </span>

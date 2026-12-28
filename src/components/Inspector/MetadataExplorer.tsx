@@ -83,6 +83,8 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
   const gpsSection = raw.gps || {};
   const iptcSection = raw.iptc || {};
   const xmpSection = raw.xmp || {};
+  // PNG text such as Author, Comment or a prompt. It travels with the file, so it is listed even though only cleaning can change it.
+  const pngSection: Record<string, string> = raw.pngChunks || {};
 
   const { lat, lon } = getGpsCoordinates(raw);
 
@@ -98,6 +100,8 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
     const fullPath = `${sectionName}.${key}`;
     const isCopied = copiedKey === fullPath;
     const displayValue = formatMetadataValue(value);
+    // A workflow can hold megabytes of text. The row shows the start, and Copy still copies all of it.
+    const shownValue = displayValue.length > 1000 ? `${displayValue.slice(0, 1000)}…` : displayValue;
 
     return (
       <div
@@ -108,8 +112,8 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
           <span className="text-neutral-400 font-semibold truncate select-text" title={key}>
             {key}:
           </span>
-          <span className="text-neutral-200 truncate select-all" title={displayValue}>
-            {displayValue}
+          <span className="text-neutral-200 truncate select-all" title={shownValue}>
+            {shownValue}
           </span>
         </div>
 
@@ -154,6 +158,7 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
           <input
             type="text"
             placeholder="Filter EXIF, IPTC, XMP tags..."
+            aria-label="Filter tags"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-9 pr-3 py-2 bg-neutral-900 border border-neutral-800 rounded-xl text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-neutral-700 transition min-h-[40px] sm:min-h-0"
@@ -170,7 +175,7 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
 
         <button
           onClick={() => setEditingTarget({ section: 'iptc', key: '', value: '', isNew: true })}
-          className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition shrink-0 shadow-xs min-h-[40px] sm:min-h-0 cursor-pointer"
+          className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-550 text-white transition shrink-0 shadow-xs min-h-[40px] sm:min-h-0 cursor-pointer"
           title="Add new EXIF, IPTC, or XMP tag"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -184,6 +189,7 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
         <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 overflow-hidden">
           <button
             onClick={() => toggleSection('file')}
+            aria-expanded={openSections.file}
             className="w-full flex items-center justify-between px-3 py-2.5 bg-neutral-900 text-left hover:bg-neutral-850 transition"
           >
             <div className="flex items-center gap-2 text-xs font-bold text-neutral-200">
@@ -209,6 +215,7 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
         <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 overflow-hidden">
           <button
             onClick={() => toggleSection('exif')}
+            aria-expanded={openSections.exif}
             className="w-full flex items-center justify-between px-3 py-2.5 bg-neutral-900 text-left hover:bg-neutral-850 transition"
           >
             <div className="flex items-center gap-2 text-xs font-bold text-neutral-200">
@@ -240,6 +247,7 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
         <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 overflow-hidden">
           <button
             onClick={() => toggleSection('gps')}
+            aria-expanded={openSections.gps}
             className="w-full flex items-center justify-between px-3 py-2.5 bg-neutral-900 text-left hover:bg-neutral-850 transition"
           >
             <div className="flex items-center gap-2 text-xs font-bold text-neutral-200">
@@ -333,6 +341,7 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
         <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 overflow-hidden">
           <button
             onClick={() => toggleSection('iptc')}
+            aria-expanded={openSections.iptc}
             className="w-full flex items-center justify-between px-3 py-2.5 bg-neutral-900 text-left hover:bg-neutral-850 transition"
           >
             <div className="flex items-center gap-2 text-xs font-bold text-neutral-200">
@@ -353,7 +362,7 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
                 )
               ) : (
                 <div className="text-xs text-neutral-500 p-2 italic">
-                  No IPTC metadata present
+                  {Object.keys(iptcSection).length ? 'No matching tags' : 'No IPTC metadata present'}
                 </div>
               )}
             </div>
@@ -364,13 +373,14 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
         <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 overflow-hidden">
           <button
             onClick={() => toggleSection('xmp')}
+            aria-expanded={openSections.xmp}
             className="w-full flex items-center justify-between px-3 py-2.5 bg-neutral-900 text-left hover:bg-neutral-850 transition"
           >
             <div className="flex items-center gap-2 text-xs font-bold text-neutral-200">
               <Cpu className="w-3.5 h-3.5 text-neutral-400" />
               <span>XMP & Advanced Chunks</span>
               <span className="text-[10px] text-neutral-500 font-mono">
-                ({Object.keys(xmpSection).length})
+                ({Object.keys(xmpSection).length + Object.keys(pngSection).length})
               </span>
             </div>
             {openSections.xmp ? <ChevronDown className="w-3.5 h-3.5 text-neutral-400" /> : <ChevronRight className="w-3.5 h-3.5 text-neutral-400" />}
@@ -382,11 +392,12 @@ export default function MetadataExplorer({ fileId }: MetadataExplorerProps) {
                 filterEntries(Object.entries(xmpSection)).map(([k, v]) =>
                   renderTagRow('xmp', k, v, true)
                 )
-              ) : (
+              ) : !Object.keys(pngSection).length && (
                 <div className="text-xs text-neutral-500 p-2 italic">
-                  No XMP packet present
+                  {Object.keys(xmpSection).length ? 'No matching tags' : 'No XMP packet present'}
                 </div>
               )}
+              {filterEntries(Object.entries(pngSection)).map(([k, v]) => renderTagRow('PNG text', k, v, false))}
             </div>
           )}
         </div>

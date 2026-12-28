@@ -1,6 +1,7 @@
 'use client';
 
 import ModalOverlay from '@/components/ModalOverlay';
+import ShortcutKey, { useShortcutLabel } from '@/components/ShortcutKey';
 
 import React, { useState } from 'react';
 import Link from 'next/link';
@@ -30,6 +31,7 @@ export default function AppSidebar() {
   const { currentView, files, setCurrentView, setIsCommandPaletteOpen } = useMetaForge('currentView', 'files', 'setCurrentView', 'setIsCommandPaletteOpen');
 
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
+  const commandKey = useShortcutLabel('K');
   const queueBytes = files.reduce((total, file) => total + file.originalBlob.size, 0);
   const queueUsed = Math.min(100, Math.round((queueBytes / QUEUE_LIMITS.bytes) * 100));
   const [isTabletCollapsed, setIsTabletCollapsed] = useState(true);
@@ -51,7 +53,7 @@ export default function AppSidebar() {
           - On md (tablet): collapsed to icon rail (w-16) by default, expandable with toggle
       */}
       <aside 
-        className={`hidden md:flex flex-col border-r border-neutral-800/80 bg-neutral-950 p-2.5 sm:p-3 shrink-0 h-[calc(100dvh-64px)] sticky top-16 select-none transition-all duration-200 z-30 ${
+        className={`hidden md:flex flex-col border-r border-neutral-800/80 bg-neutral-950 p-2.5 sm:p-3 shrink-0 h-[calc(100dvh-64px)] sticky top-16 overflow-y-auto overflow-x-hidden scrollbar-none select-none transition-all duration-200 z-30 ${
           isTabletCollapsed ? 'w-16 2xl:w-56' : 'w-56'
         }`}
       >
@@ -72,7 +74,7 @@ export default function AppSidebar() {
           className={`flex items-center justify-between w-full px-2.5 py-2 mb-3 rounded-xl bg-neutral-900 hover:bg-neutral-850 border border-neutral-800 text-xs text-neutral-400 hover:text-white transition group ${
             isTabletCollapsed ? '2xl:flex justify-center 2xl:justify-between' : 'flex'
           }`}
-          title="Command Menu (⌘K)"
+          title={`Command Menu (${commandKey})`}
         >
           <span className="flex items-center gap-2">
             <Command className="w-4 h-4 text-purple-400 group-hover:scale-110 transition shrink-0" />
@@ -81,7 +83,7 @@ export default function AppSidebar() {
           <kbd className={`px-1.5 py-0.5 rounded bg-neutral-800 text-[10px] font-mono text-neutral-400 border border-neutral-700 ${
             isTabletCollapsed ? 'hidden 2xl:inline-block' : 'inline-block'
           }`}>
-            ⌘K
+            <ShortcutKey letter="K" />
           </kbd>
         </button>
 
@@ -233,7 +235,7 @@ export default function AppSidebar() {
             <div className="relative">
               <Layers className="w-4 h-4" />
               {files.length > 0 && (
-                <span className="absolute -top-1 -right-2 w-3.5 h-3.5 bg-purple-600 text-white rounded-full text-[9px] flex items-center justify-center font-mono">
+                <span className="absolute -top-1.5 left-2.5 min-w-3.5 h-3.5 px-0.5 bg-purple-600 text-white rounded-full text-[9px] flex items-center justify-center font-mono">
                   {files.length}
                 </span>
               )}

@@ -152,7 +152,7 @@ export default function TutorialPage() {
     },
     {
       q: "Will stripping GPS coordinates reduce photo image quality or re-compress pixels?",
-      a: "JPEG GPS removal usually preserves compressed pixels and also removes secondary metadata that may duplicate the location. Full cleaning of rotated JPEGs may re-encode pixels to preserve orientation. Unsupported formats may be converted to PNG when the browser can decode them."
+      a: "JPEG GPS removal usually preserves compressed pixels and also removes secondary metadata that may duplicate the location. Full cleaning keeps the pixels, the colour profile, and the orientation. Unsupported formats may be converted to PNG when the browser can decode them."
     },
     {
       q: "Why do some social media platforms remove my EXIF and copyright attribution?",
@@ -217,7 +217,8 @@ export default function TutorialPage() {
               <div className="relative">
                 <input
                   type="text"
-                  placeholder="e.g. GPS, Alt text, Compare, JSON..."
+                  aria-label="Search the guide"
+                placeholder="e.g. GPS, Alt text, Compare, JSON..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full pl-8 pr-2.5 py-1.5 bg-neutral-950 border border-neutral-800 rounded-xl text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-purple-500 font-mono"
@@ -264,7 +265,7 @@ export default function TutorialPage() {
               </div>
               <Link
                 href="/"
-                className="w-full py-2.5 rounded-xl text-xs font-bold text-center bg-purple-600 hover:bg-purple-500 text-white transition shadow-sm touch-target sm:min-h-0 cursor-pointer"
+                className="w-full py-2.5 rounded-xl text-xs font-bold text-center bg-purple-600 hover:bg-purple-550 text-white transition shadow-sm touch-target sm:min-h-0 cursor-pointer"
               >
                 Launch Studio Workstation
               </Link>
@@ -408,7 +409,7 @@ export default function TutorialPage() {
 
             <div className="text-xs sm:text-sm text-neutral-300 space-y-3 leading-relaxed">
               <p>
-                MetaForge parses binary chunks using WebAssembly and client-side binary parsers. Metadata is separated into distinct accordion categories:
+                MetaForge reads the binary structure of each file in your browser. Metadata is separated into distinct accordion categories:
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
@@ -609,7 +610,7 @@ export default function TutorialPage() {
 
                 <div className="p-3.5 rounded-xl bg-neutral-900 border border-neutral-800 flex flex-col gap-1">
                   <span className="font-bold text-white text-xs flex items-center gap-1">
-                    <Lock className="w-3.5 h-3.5 text-emerald-400" /> Strip 100% EXIF
+                    <Lock className="w-3.5 h-3.5 text-emerald-400" /> Strip All Metadata
                   </span>
                   <p className="text-[11px] text-neutral-400">
                     Total binary purge. Clears all APP marker segments for complete, untraceable anonymity.
@@ -623,7 +624,7 @@ export default function TutorialPage() {
                 <div className="text-xs">
                   <span className="font-bold text-rose-300">OPSEC Warning — Digital Fingerprint Correlation:</span>
                   <p className="text-neutral-400 mt-0.5">
-                    Even when GPS coordinates are omitted, camera body and lens serial numbers (<code>BodySerialNumber</code>, <code>InternalSerialNumber</code>) act as persistent hardware UUIDs. Always use <strong>Sanitize for Social</strong> or <strong>Strip 100% EXIF</strong> when posting media anonymously.
+                    Even when GPS coordinates are omitted, camera body and lens serial numbers (<code>BodySerialNumber</code>, <code>InternalSerialNumber</code>) act as persistent hardware UUIDs. Always use <strong>Sanitize for Social</strong> or <strong>Strip All Metadata</strong> when posting media anonymously.
                   </p>
                 </div>
               </div>
@@ -838,7 +839,7 @@ export default function TutorialPage() {
               <div className="p-3.5 rounded-xl bg-purple-950/20 border border-purple-500/20 flex items-start gap-2.5">
                 <Layers className="w-4 h-4 text-neutral-400 shrink-0 mt-0.5" />
                 <div className="text-xs">
-                  <span className="font-bold text-purple-300">Memory-Streamed ZIP Export:</span>
+                  <span className="font-bold text-purple-300">ZIP Export:</span>
                   <p className="text-neutral-400 mt-0.5">
                     Click <strong>&quot;Download All (ZIP)&quot;</strong> to bundle all modified images into a single compressed archive without sending any data over the internet.
                   </p>
@@ -1054,7 +1055,7 @@ export default function TutorialPage() {
             </div>
             <Link
               href="/"
-              className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shadow-lg transition shrink-0"
+              className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-550 text-white font-bold text-xs shadow-lg transition shrink-0"
             >
               Open Studio Workstation
             </Link>

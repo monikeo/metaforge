@@ -230,13 +230,16 @@ export default function CommandPalette() {
             autoFocus
             type="text"
             placeholder="Type a command, tool, or search files..."
+            aria-label="Command or file"
+            aria-controls="command-results"
+            aria-activedescendant={allFiltered[selectedIndex] ? `command-${allFiltered[selectedIndex].id}` : undefined}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
             onKeyDown={handleKeyDown}
-            className="flex-1 bg-transparent text-sm text-white placeholder-neutral-500 focus:outline-none"
+            className="flex-1 py-1 bg-transparent text-sm text-white placeholder-neutral-500 focus:outline-none"
           />
           <kbd className="px-2 py-0.5 rounded bg-neutral-800 text-[10px] text-neutral-400 font-mono border border-neutral-700">
             Esc
@@ -244,14 +247,14 @@ export default function CommandPalette() {
           <button
             aria-label="Close command menu"
             onClick={() => setIsCommandPaletteOpen(false)}
-            className="p-1 text-neutral-400 hover:text-white"
+            className="p-1 min-w-6 flex items-center justify-center text-neutral-400 hover:text-white"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Results list */}
-        <div className="max-h-80 overflow-y-auto p-2 flex flex-col gap-1">
+        <div id="command-results" role="listbox" aria-label="Commands" className="max-h-80 overflow-y-auto p-2 flex flex-col gap-1">
           {allFiltered.length > 0 ? (
             allFiltered.map((item, idx) => {
               const Icon = item.icon;
@@ -260,6 +263,10 @@ export default function CommandPalette() {
                 <button
                   type="button"
                   key={item.id}
+                  id={`command-${item.id}`}
+                  role="option"
+                  aria-selected={isSelected}
+                  ref={isSelected ? (element) => element?.scrollIntoView({ block: 'nearest' }) : undefined}
                   onClick={() => handleSelect(idx)}
                   onMouseEnter={() => setSelectedIndex(idx)}
                   className={`text-left flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer text-xs transition ${

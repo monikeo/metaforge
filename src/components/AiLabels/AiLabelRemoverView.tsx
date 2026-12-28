@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { memo, useCallback, useState } from 'react';
 import { useMetaForge } from '@/lib/store';
-import { createSampleAiLabeledImage } from '@/lib/sample-data';
 import type { AiCleanLevel, AiSignalKind, MetaFile } from '@/lib/types';
 import Dropzone from '@/components/Dropzone';
+import Thumbnail from '@/components/Thumbnail';
 import ZipCleanerPanel from '@/components/AiLabels/ZipCleanerPanel';
 import {
   ScanEye,
@@ -59,8 +59,12 @@ export default function AiLabelRemoverView() {
   const batchCount = aiCleanLevel === 'ai' ? needsCleaning : files.length;
   const visible = files.filter((file) => filter === 'all' || (filter === 'needs') === (file.aiProvenance.status !== 'CLEAN'));
 
+  // Stable callbacks keep the memoized rows from rendering again while a batch job changes other images.
+  const toggleExpanded = useCallback((id: string) => setExpandedId((current) => current === id ? null : id), []);
+  const openInStudio = useCallback((id: string) => { setActiveFile(id); setCurrentView('studio'); }, [setActiveFile, setCurrentView]);
+
   const loadSample = async () => {
-    try { await addFiles([await createSampleAiLabeledImage()]); }
+    try { const { createSampleAiLabeledImage } = await import('@/lib/sample-data'); await addFiles([await createSampleAiLabeledImage()]); }
     catch (error) { addToast({ type: 'error', title: 'Sample Could Not Load', description: error instanceof Error ? error.message : 'Try an image from your device.' }); }
   };
 
@@ -109,7 +113,7 @@ export default function AiLabelRemoverView() {
             type="button"
             disabled={isProcessing || batchCount === 0}
             onClick={() => { void batchRemoveAiLabels(); }}
-            className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white transition shadow-md touch-target cursor-pointer"
+            className="flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-550 text-white transition shadow-md touch-target cursor-pointer"
           >
             <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
             {batchCount === 0 ? 'Nothing to remove' : `Remove from ${batchCount} image${batchCount === 1 ? '' : 's'}`}
@@ -222,10 +226,10 @@ export default function AiLabelRemoverView() {
                       key={file.id}
                       file={file}
                       expanded={expandedId === file.id}
-                      onToggle={() => setExpandedId(expandedId === file.id ? null : file.id)}
-                      onRemove={() => { void removeAiLabels(file.id); }}
-                      onDownload={() => exportSingle(file.id)}
-                      onOpen={() => { setActiveFile(file.id); setCurrentView('studio'); }}
+                      onToggle={toggleExpanded}
+                      onRemove={removeAiLabels}
+                      onDownload={exportSingle}
+                      onOpen={openInStudio}
                       disabled={isProcessing}
                     />
                   ))}
@@ -253,8 +257,9 @@ function Stat({ label, value, note, tone = 'text-white' }: { label: string; valu
   );
 }
 
-function ImageRow({ file, expanded, onToggle, onRemove, onDownload, onOpen, disabled }: {
-  file: MetaFile; expanded: boolean; onToggle: () => void; onRemove: () => void; onDownload: () => void; onOpen: () => void; disabled: boolean;
+type RowAction = (id: string) => unknown;
+const ImageRow = memo(function ImageRow({ file, expanded, onToggle, onRemove, onDownload, onOpen, disabled }: {
+  file: MetaFile; expanded: boolean; onToggle: RowAction; onRemove: RowAction; onDownload: RowAction; onOpen: RowAction; disabled: boolean;
 }) {
   const report = file.aiProvenance;
   const status = AI_STATUS_STYLES[report.status];
@@ -262,11 +267,10 @@ function ImageRow({ file, expanded, onToggle, onRemove, onDownload, onOpen, disa
   const kinds = [...new Set(report.signals.map((signal) => signal.kind))];
   const detailsId = `ai-signals-${file.id}`;
   return (
-    <li className="rounded-xl border border-neutral-800 bg-neutral-950/50">
+    <li className="rounded-xl border border-neutral-800 bg-neutral-950/50 [content-visibility:auto] [contain-intrinsic-size:auto_4.5rem]">
       <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 p-2.5">
-        <button type="button" onClick={onOpen} title="Open in the Studio" className="w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-black border border-neutral-800">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={file.thumbnailUrl} alt={file.name} className="w-full h-full object-cover" />
+        <button type="button" onClick={() => onOpen(file.id)} title={`Open ${file.name} in the Studio`} className="w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-black border border-neutral-800">
+          <Thumbnail file={file} />
         </button>
         <div className="flex-1 min-w-0 flex flex-col gap-1">
           <div className="flex items-center gap-2 min-w-0">
@@ -292,7 +296,7 @@ function ImageRow({ file, expanded, onToggle, onRemove, onDownload, onOpen, disa
             <button
               type="button"
               disabled={disabled}
-              onClick={onRemove}
+              onClick={() => onRemove(file.id)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600/20 hover:bg-purple-600/30 text-purple-200 border border-purple-500/30 transition touch-target sm:min-h-8"
             >
               <Eraser className="w-3.5 h-3.5" aria-hidden="true" /> Remove
@@ -300,7 +304,7 @@ function ImageRow({ file, expanded, onToggle, onRemove, onDownload, onOpen, disa
           ) : (
             <button
               type="button"
-              onClick={onDownload}
+              onClick={() => onDownload(file.id)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-neutral-700 transition touch-target sm:min-h-8"
             >
               <Download className="w-3.5 h-3.5 text-neutral-400" aria-hidden="true" /> Download
@@ -309,7 +313,7 @@ function ImageRow({ file, expanded, onToggle, onRemove, onDownload, onOpen, disa
           {report.signals.length > 0 && (
             <button
               type="button"
-              onClick={onToggle}
+              onClick={() => onToggle(file.id)}
               aria-expanded={expanded}
               aria-controls={detailsId}
               aria-label={`${expanded ? 'Hide' : 'Show'} AI markers in ${file.name}`}
@@ -340,7 +344,7 @@ function ImageRow({ file, expanded, onToggle, onRemove, onDownload, onOpen, disa
       )}
     </li>
   );
-}
+});
 
 function WatermarkNote() {
   return (
