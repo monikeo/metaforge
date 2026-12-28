@@ -88,7 +88,7 @@ After cleaning, the new file is parsed and scanned again. If any marker (or, for
 - **Remove AI sidecar files** (on by default): prompt, caption, workflow, and XMP files next to an image (`photo.txt`, `photo.json`, `photo.png.xmp`) are left out when they carry AI metadata; at *Everything*, XMP sidecars are always left out. Other documents are kept unchanged; the report notes those that mention AI.
 - **Remove system files** (on by default): `__MACOSX` folders, AppleDouble `._` files, `.DS_Store`, `Thumbs.db`, and `desktop.ini`. AppleDouble files can carry the address a file was downloaded from.
 - Nested ZIPs are cleaned the same way, three levels deep. The archive comment and entry comments are not copied. Already-compressed images are stored rather than deflated again, which keeps packaging fast.
-- Limits: 1 GB per archive, 10,000 files, 100 MB per image, and 2 GB uncompressed in total. Decompressed bytes are counted as they stream, so an archive that understates its sizes (a decompression bomb) is stopped. Password-protected and damaged archives are refused with a clear message.
+- Limits: 1 GB per archive, 10,000 files, 100 MB per image, and 2 GB uncompressed in total. Decompressed bytes are counted as they stream, so an archive that understates its sizes (a decompression bomb) is stopped. Password-protected and damaged archives are refused with a clear message. Tested in Chrome with a 1,011 MB archive and with 10,000 files; the page stays usable while they are cleaned.
 - The result card lists every file with its outcome (*Cleaned*, *Fully stripped*, *Already clean*, *Kept as is*, *Removed*, *Left out*), the markers it carried, and the reason for anything left out. A CSV report is available, and the job appears in the Batch Queue, where it can be cancelled. The last three cleaned archives stay in memory so they can be downloaded again.
 
 This removes metadata only. Invisible watermarks embedded in the pixels (such as Google SynthID) are not metadata and are not changed, and platforms can still label images from their own detection or posting disclosures.
@@ -105,7 +105,7 @@ This removes metadata only. Invisible watermarks embedded in the pixels (such as
 - The optional API key, model selection, and presets are saved in browser local storage. This storage is not encrypted. Clear the key on shared devices.
 - New API configurations default to `gemini-3.5-flash-lite`; current Flash models and legacy 2.5 models are selectable. Existing legacy model selections are retained when a key is already configured. Google restricts 2.5 model access for new projects; see the [model catalog](https://ai.google.dev/gemini-api/docs/models).
 - Object URLs are released on replacement, removal, and queue clearing. Mutations are serialized and batch jobs report actual per-file successes and failures.
-- History retains up to 50 restorable snapshots per image for this session. JSON exports contain current metadata and omit historical blobs and previous sensitive metadata.
+- History retains up to 50 restorable snapshots per image for this session. Snapshots share the image data that an edit does not change, so they stay small. JSON exports contain current metadata and omit historical blobs and previous sensitive metadata.
 
 ## Format support
 
