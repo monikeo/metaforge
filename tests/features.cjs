@@ -1,6 +1,6 @@
 /* Imports, exports, privacy actions and hostile input in a real browser. Checks look inside the downloaded files, not at success messages. */
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const JSZip = require('jszip'), exifr = require('exifr');
 const { collectPageErrors } = require('./page-errors.cjs');
 const { chromium, firefox, webkit } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -157,6 +157,37 @@ check('batch edit and rename change every selected file', async ({ page, add, sa
   assert.ok((await zip.file('metaforge_export/trip-001.jpg').async('nodebuffer')).includes('Alex Batch')); assert.deepEqual(await zip.file('metaforge_export/c.jpg').async('nodebuffer'), jpg, 'unselected files are untouched');
 });
 
+check('imports and batch jobs can be cancelled midway, and the list stays usable', async ({ page, names, save, toast }) => {
+  // Presses Cancel as soon as a few files are done, without a round trip to the test.
+  const cancelAfter = (pattern) => page.evaluate((source) => { const done = new RegExp(source); const timer = setInterval(() => { const button = [...document.querySelectorAll('header button')].find((item) => /cancel/i.test(item.getAttribute('aria-label') ?? item.textContent)); if (button && done.test(document.querySelector('header').innerText)) { clearInterval(timer); button.click(); } }, 5); }, pattern);
+  const files = Array.from({ length: 120 }, (_, index) => image(`n${index}.jpg`, Buffer.concat([withSegments(aiComment), Buffer.alloc(200000)])));
+  await cancelAfter('.'); await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files); await toast('Import Cancelled');
+  await page.waitForTimeout(500); const kept = (await names()).length; assert.ok(kept < 120, `${kept} of 120 images were added after cancelling`);
+  await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files.slice(kept)); await page.waitForFunction(() => document.querySelectorAll('[role="group"][aria-label*="."]').length === 120, null, { timeout: 60000 });
+  await cancelAfter('.'); await page.keyboard.press('Control+k'); await page.getByRole('dialog', { name: 'Command menu' }).getByRole('option', { name: /Remove AI Labels/ }).click(); await toast(/cancelled$/);
+  assert.equal((await names()).length, 120);
+  const zip = await JSZip.loadAsync((await save(() => page.getByRole('button', { name: /^Export ZIP/ }).click())).bytes, { checkCRC32: true }), exported = await Promise.all(entries(zip).map((name) => zip.file(`metaforge_export/${name}`).async('nodebuffer')));
+  const labelled = exported.filter((bytes) => bytes.includes('DALL-E')).length; assert.equal(exported.length, 120); assert.ok(labelled > 0, 'the job stopped midway'); assert.ok(exported.every((bytes) => bytes.length > 200000 || !bytes.includes('DALL-E')), 'no file is half written');
+  return `${kept} imported before cancelling, ${120 - labelled} cleaned before cancelling`;
+});
+
+check('files that are deleted or changed on disk after the import never give a damaged download', async ({ page, save, toast }) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'metaforge-')), edited = path.join(folder, 'edited.jpg'), untouched = path.join(folder, 'untouched.jpg');
+  try {
+    fs.writeFileSync(edited, jpg); fs.writeFileSync(untouched, withSegments(aiComment)); const input = page.locator('input[aria-label="Choose image files"]').first();
+    await input.setInputFiles(edited); await toast('Files Imported'); const download = () => save(() => page.getByRole('button', { name: 'Download image', exact: true }).click());
+    await page.getByRole('textbox', { name: 'SEO title', exact: true }).fill('Kept'); await page.getByRole('button', { name: 'Save SEO to Image', exact: true }).click(); await toast('SEO Saved to Image');
+    fs.writeFileSync(edited, 'something else entirely');
+    assert.ok((await download()).bytes.includes('Kept')); await page.getByTitle('Audit History & Snapshots').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Restore' }).last().click(); await toast('Version Restored'); assert.deepEqual((await download()).bytes, jpg);
+    await input.setInputFiles(untouched); await page.getByRole('group', { name: 'untouched.jpg', exact: true }).click(); await page.waitForTimeout(300); fs.rmSync(untouched);
+    const button = page.getByRole('button', { name: 'Download image', exact: true }), waiting = page.waitForEvent('download').then(async (item) => fs.readFileSync(await item.path())).catch(() => null);
+    await button.click(); const outcome = await Promise.race([waiting, toast(/could not|failed|no longer|unavailable/i).then(() => 'refused')]);
+    if (outcome !== 'refused') assert.deepEqual(outcome, withSegments(aiComment));
+    return outcome === 'refused' ? 'a deleted file is refused with a message' : 'the browser kept its own copy';
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
 check('search, filters, removing and clearing work, and edits are never discarded silently', async ({ page, add, names, toast }) => {
   await add([image('alpha.jpg'), image('beta.png', fixture('image.png'), 'image/png'), image('gamma.jpg', withSegments(aiComment))]);
   await page.getByRole('searchbox', { name: 'Search images' }).fill('beta'); assert.deepEqual(await names(), ['beta.png']);
@@ -174,6 +205,8 @@ check('ZIP cleaning: a damaged, empty or hopeless ZIP downloads nothing and says
   await go('AI Label Remover'); const input = page.locator('input[aria-label="Choose ZIP archives"]');
   await input.setInputFiles(archive('broken.zip', Buffer.from('PK\x03\x04 not a zip'))); await toast(/broken\.zip|ZIP/);
   await input.setInputFiles(archive('empty.zip', await new JSZip().generateAsync({ type: 'nodebuffer' }))); await toast(/empty/i);
+  const locked = await new JSZip().file('a.jpg', jpg).generateAsync({ type: 'nodebuffer' }); locked[6] |= 1; locked[locked.indexOf('PK\x01\x02', 0, 'latin1') + 8] |= 1;
+  await input.setInputFiles(archive('locked.zip', locked)); await toast(/locked\.zip is password-protected/);
   const hopeless = new JSZip(); hopeless.file('a.jpg', cutOff); hopeless.file('b/c.jpg', cutOff);
   await input.setInputFiles(archive('hopeless.zip', await hopeless.generateAsync({ type: 'nodebuffer' }))); await toast('Nothing Left in hopeless.zip');
   assert.equal(downloads.length, 0, 'nothing was downloaded');
@@ -222,6 +255,8 @@ check('keyboard: / and Ctrl+K open the menu, ? opens help, Ctrl+Enter saves a ta
       // Nothing may leave the device. Only the app itself is ever contacted. Kaspersky adds its own script to every page on PCs that run it.
       page.on('request', (request) => { if (!/^https?:\/\/[\w.-]+\.kaspersky-labs\.com\//.test(request.url()) && !/^(blob|data):/.test(request.url()) && new URL(request.url()).origin !== new URL(base).origin) outside.push(request.url()); });
       page.setDefaultTimeout(12000);
+      // The page is ready for files once it listens for drops. On a busy computer that can be after the load event.
+      await page.addInitScript(() => { const listen = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (type, ...rest) { if (type === 'drop') window.__listening = true; return listen.call(this, type, ...rest); }; });
       const tools = {
         page, downloads,
         add: async (files) => { await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files); await page.getByText(/Files Imported|Import|ZIP/).first().waitFor(); },
@@ -232,7 +267,7 @@ check('keyboard: / and Ctrl+K open the menu, ? opens help, Ctrl+Enter saves a ta
         save: async (action) => { const waiting = page.waitForEvent('download'); waiting.catch(() => {}); await action(); const download = await waiting; return { name: download.suggestedFilename(), bytes: fs.readFileSync(await download.path()) }; }
       };
       try {
-        await page.goto(base); const note = await run(tools);
+        await page.goto(base); await page.waitForFunction(() => window.__listening); const note = await run(tools);
         assert.deepEqual(errors, [], 'script errors'); assert.deepEqual(outside, [], 'requests to other servers');
         console.log(`PASS ${engine}: ${name}${note ? ` (${note})` : ''}`);
       } catch (error) {
