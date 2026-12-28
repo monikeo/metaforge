@@ -282,7 +282,7 @@ export default function AppSidebar() {
       {/* Mobile "More" Slide-up Sheet */}
       {isMobileMoreOpen && (
         <ModalOverlay visibleWhen="(max-width: 767px)" onClose={() => setIsMobileMoreOpen(false)} label="More tools" className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/80 backdrop-blur-xs p-3 animate-fade-in">
-          <div className="w-full rounded-3xl bg-neutral-900 border border-neutral-800 p-5 flex flex-col gap-4 shadow-2xl pb-safe">
+          <div className="w-full max-h-full overflow-y-auto overscroll-contain rounded-3xl bg-neutral-900 border border-neutral-800 p-5 flex flex-col gap-4 shadow-2xl pb-safe">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
               <h3 className="text-sm font-bold text-white">More Options &amp; Tools</h3>
               <button

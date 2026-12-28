@@ -108,6 +108,16 @@ const pngWithText = Buffer.concat([png.subarray(0, afterHeader), chunk('tEXt', B
       const size = await bar.evaluate((node) => [node.scrollWidth, node.clientWidth]);
       assert.ok(size[0] <= size[1] + 1, `tabs need ${size[0]} px of ${size[1]} px`);
     });
+
+    await check('the phone sheets fit a small screen held sideways, and scroll', async () => {
+      await page.setViewportSize({ width: 568, height: 320 });
+      for (const [open, sheet, last] of [['More', 'More tools', /About|Guide|Tutorial/], [/^Actions for \d+ images?$/, 'Quick actions', /CSV|JSON|ZIP/]]) {
+        await page.getByRole('button', { name: open, ...(typeof open === 'string' && { exact: true }) }).click(); const dialog = page.getByRole('dialog', { name: sheet }); await dialog.waitFor(); await page.waitForTimeout(100);
+        const close = await dialog.getByRole('button', { name: /^Close/ }).boundingBox(); assert.ok(close.y >= 0 && close.y + close.height <= 320, `${sheet}: the close button is at ${Math.round(close.y)} px`);
+        const end = dialog.locator('a, button').filter({ hasText: last }).last(); await end.scrollIntoViewIfNeeded(); const box = await end.boundingBox(); assert.ok(box.y >= 0 && box.y + box.height <= 320, `${sheet}: the last action is at ${Math.round(box.y)} px`);
+        await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' });
+      }
+    });
     await page.setViewportSize({ width: 1440, height: 900 });
 
     await check('Compare never offers the same image twice, and names both pickers', async () => {

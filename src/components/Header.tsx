@@ -166,6 +166,8 @@ export default function Header() {
                   onClick={() => setMobileQuickActionsOpen(true)}
                   className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-neutral-900 border border-neutral-800 text-neutral-200 hover:text-white hover:bg-neutral-850 transition touch-target"
                   title="Open batch actions menu"
+                  aria-label={`Actions for ${files.length} ${files.length === 1 ? 'image' : 'images'}`}
+                  aria-haspopup="dialog"
                 >
                   <Zap className="w-3.5 h-3.5 text-neutral-400" />
                   <span className="hidden sm:inline">Actions</span>
@@ -219,7 +221,7 @@ export default function Header() {
       {/* Mobile/Tablet Quick Actions Sheet */}
       {mobileQuickActionsOpen && (
         <ModalOverlay visibleWhen="(max-width: 1439px)" onClose={() => setMobileQuickActionsOpen(false)} label="Quick actions" className="min-[1440px]:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/80 backdrop-blur-xs p-3 animate-fade-in">
-          <div className="w-full rounded-3xl bg-neutral-900 border border-neutral-800 p-5 flex flex-col gap-4 shadow-2xl pb-safe">
+          <div className="w-full max-h-full overflow-y-auto overscroll-contain rounded-3xl bg-neutral-900 border border-neutral-800 p-5 flex flex-col gap-4 shadow-2xl pb-safe">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 text-neutral-400" />
