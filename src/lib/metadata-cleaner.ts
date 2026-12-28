@@ -1,7 +1,7 @@
 import piexif from 'piexifjs';
 import type { AiCleanLevel, MetaFile } from './types';
 import { AI_SECTIONS, c2paDeclaresAi, c2paJumbfInstances, classifyAiField, generatorIn, isAiKeyword, isKeywordKey, keywordItems, normalizeKey, packetHasAiLabel, scanAiProvenance, textMentionsAi } from './ai-provenance';
-import { blobFromParts, latin1 } from './bytes';
+import { bytesOf, blobFromParts, latin1 } from './bytes';
 import { isExifSegment, isExtendedXmpSegment, JPEG, jpegSegments, jumbfInstance, renderingSegment, rewriteJpeg } from './jpeg';
 import { decodeRawProfile } from './metadata-reader';
 import { clearNativeLocation, firstText, gifBlocks, imageFormat, isPngText, isRawProfileKey, isRenderingGifExtension, isStandardChunk, nativeExifData, PNG_XMP_KEY, pngTextKey, rewriteContainerChunks, rewriteNativeExif, stripAllMetadataFromBlob, writeMetadataToBlob, type NativeEdit } from './metadata-writer';
@@ -87,7 +87,7 @@ export function cleanAiRaw(source: RawMetadata, level: Exclude<AiCleanLevel, 'al
 
 /** Removes C2PA manifests and any packet that still carries an AI label after the metadata rewrite. Image data is untouched. */
 export async function stripProvenancePackets(blob: Blob, level: AiCleanLevel): Promise<Blob> {
-  const bytes = new Uint8Array(await blob.arrayBuffer()), format = imageFormat(bytes), source = { blob, bytes };
+  const bytes = await bytesOf(blob), format = imageFormat(bytes), source = { blob, bytes };
   if (format === 'image/jpeg') {
     // "AI labels only" keeps camera-signed Content Credentials that declare no AI; the other levels remove every manifest.
     const manifests = c2paJumbfInstances(bytes, level === 'ai'), exif = nativeExifData(bytes);
@@ -148,7 +148,7 @@ function attributionOf(raw: RawMetadata): Record<string, string> {
  * are converted to PNG (attribution is kept for the first two levels).
  */
 export async function removeAiMetadataFromBlob(blob: Blob, raw: RawMetadata, options: AiCleanOptions): Promise<Blob> {
-  const format = imageFormat(new Uint8Array(await blob.slice(0, 64).arrayBuffer()));
+  const bytes = await bytesOf(blob), format = imageFormat(bytes);
   if (format === 'image/gif' && options.level === 'ai') return stripProvenancePackets(blob, 'ai');
   if (options.level === 'all' || !EDITABLE.includes(format)) {
     const stripped = await stripAllMetadataFromBlob(blob);
@@ -158,7 +158,7 @@ export async function removeAiMetadataFromBlob(blob: Blob, raw: RawMetadata, opt
     return writeMetadataToBlob(stripped, { exif: attribution }, Object.entries(attribution).map(([key, value]) => ({ section: 'exif', key, value })));
   }
   let output = blob;
-  const bytes = new Uint8Array(await blob.arrayBuffer()), removesManifest = scanAiProvenance(bytes, {}).signals.some((signal) => signal.kind === 'C2PA');
+  const removesManifest = scanAiProvenance(bytes, {}).signals.some((signal) => signal.kind === 'C2PA');
   if (options.level === 'private') output = await rewriteNativeExif(output, clearNativeDevice);
   const { raw: cleaned, edits, changed } = cleanAiRaw(raw, options.level, { dropProvenanceRef: removesManifest });
   // Secondary images (Ultra HDR gain maps) stay for "AI labels only"; the location level drops them with their own metadata.

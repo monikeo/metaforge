@@ -3,7 +3,7 @@ import { scanImageMetadata, type MetadataScan } from './metadata-reader';
 import { cleaningProblem, removeAiMetadataFromBlob } from './metadata-cleaner';
 import { imageFormat } from './metadata-writer';
 import { generatorIn, packetHasAiLabel, textMentionsAi } from './ai-provenance';
-import { utf8 } from './bytes';
+import { holdBytes, utf8 } from './bytes';
 import { entryData, fromDosTime, openZip, peekZipEntry, readZipEntry, ZipFormatError, ZipWriter, type ZipEntry, type ZipSource } from './zip-archive';
 import { cleanedArchiveName, isZipName, ZIP_LIMITS, ZIP_OUTCOMES, ZipCancelledError, type ZipCleanOptions, type ZipCleanResult, type ZipEntryResult, type ZipLimits, type ZipOutcome, type ZipProgress } from './zip-report';
 
@@ -50,10 +50,11 @@ export function safeEntryPath(name: string): string {
 }
 
 const throwIfAborted = (signal?: AbortSignal) => { if (signal?.aborted) throw new ZipCancelledError(); };
+const inWorker = 'WorkerGlobalScope' in globalThis;
 let lastPause = 0;
 /** Lets the browser handle input when the cleaner runs on the page itself. Pausing after every small file would dominate the run time. */
 async function breathe(): Promise<void> {
-  if (performance.now() - lastPause < 16) return;
+  if (inWorker || performance.now() - lastPause < 16) return;
   await new Promise((resolve) => setTimeout(resolve, 0));
   lastPause = performance.now();
 }
@@ -111,8 +112,9 @@ interface EntryOutput { data?: Blob; copy?: boolean; output?: string; result: Zi
 
 async function cleanImage(bytes: Uint8Array, format: string, path: string, label: string, context: Context): Promise<EntryOutput> {
   const source = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: format });
+  holdBytes(source, bytes);
   let scan: MetadataScan;
-  try { scan = await scanImageMetadata(source, bytes.buffer.byteLength === bytes.byteLength ? bytes.buffer as ArrayBuffer : undefined); }
+  try { scan = await scanImageMetadata(source); }
   catch (error) { return { result: { path: label, outcome: 'failed', markers: [], before: bytes.length, note: `Could not be read: ${errorMessage(error)}` } }; }
   const report = scan.aiProvenance, unreadable = Boolean(scan.rawMetadata.pngUnreadable);
   const base = { path: label, markers: report.signals.map((signal) => signal.label), ...(report.generator ? { generator: report.generator } : {}), before: bytes.length };
@@ -222,6 +224,9 @@ export async function cleanZipArchive(source: Blob, name: string, options: ZipCl
   const zip = await loadZip(source, name, context), blob = await cleanArchive(zip, '', 0, context), output = cleanedArchiveName(name);
   throwIfAborted(callbacks.signal);
   callbacks.onProgress?.({ phase: 'packaging', done: context.done, total: context.files, current: output, percent: 100 });
+  // Browsers assemble a Blob with thousands of parts in the background. Reading its end waits for that here, because the
+  // first use on the page would otherwise freeze it for that long.
+  await blob.slice(-1).arrayBuffer();
   const counts = Object.fromEntries(ZIP_OUTCOMES.map((outcome) => [outcome, 0])) as Record<ZipOutcome, number>;
   for (const entry of context.entries) counts[entry.outcome]++;
   const images = context.entries.filter((entry) => ['cleaned', 'stripped', 'clean'].includes(entry.outcome) || (entry.outcome === 'failed' && IMAGE_NAME.test(entry.path)));

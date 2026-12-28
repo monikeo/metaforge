@@ -1,5 +1,5 @@
 import piexif from 'piexifjs';
-import { binaryBytes, blobFromParts, crc32, encodeText, join, latin1, sizeOf, utf8 as text } from './bytes';
+import { binaryBytes, blobFromParts, bytesOf, crc32, encodeText, join, latin1, sizeOf, utf8 as text } from './bytes';
 import { encodeCanvas } from './canvas-encoder';
 import { extendedXmpGuid, isExifSegment, isExtendedXmpSegment, isXmpSegment, JPEG, jpegJumbfBoxes, jpegPacket, jpegSegments, jumbfInstance, mentionsCoordinates, renderingSegment, rewriteJpeg, XMP_HEADER } from './jpeg';
 import { firstText, formatExifDate, isExifDateTag, normalizeExifDate, SUPPORTED_FORMATS_LABEL, textList } from './metadata-text';
@@ -424,7 +424,7 @@ function xmpPacket(raw: Record<string, any>, nativeExif: Uint8Array | null, carr
 
 // ---------------------------------------------------------------- Writing and cleaning
 
-const load = async (blob: Blob) => { const bytes = new Uint8Array(await blob.arrayBuffer()); return { blob, bytes, format: imageFormat(bytes) }; };
+const load = async (blob: Blob) => { const bytes = await bytesOf(blob); return { blob, bytes, format: imageFormat(bytes) }; };
 
 /**
  * Rewrites the native EXIF block (JPEG APP1, PNG eXIf, WebP EXIF) in place. The compressed image is passed through.

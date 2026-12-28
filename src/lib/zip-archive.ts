@@ -1,4 +1,4 @@
-import { crc32, encodeText, join } from './bytes';
+import { crc32, encodeText, heldBytes, join, releaseBytes } from './bytes';
 
 /*
  * Reads and writes ZIP archives through Blobs. Entries are read one at a time from the source file, and unchanged entries
@@ -19,7 +19,7 @@ export interface ZipEntry {
   encrypted: boolean;
   offset: number;
 }
-export interface ZipSource { blob: Blob; entries: ZipEntry[]; comment: string }
+export interface ZipSource { blob: Blob; entries: ZipEntry[]; comment: string; window?: { start: number; bytes: Uint8Array } }
 
 const LOCAL = 0x04034b50, CENTRAL = 0x02014b50, END = 0x06054b50, END64 = 0x06064b50, LOCATOR64 = 0x07064b50;
 const UTF8_FLAG = 0x0800, STORE = 0, DEFLATE = 8, UNSET32 = 0xffffffff;
@@ -33,6 +33,17 @@ function decodeName(bytes: Uint8Array): string {
 }
 const viewOf = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 const readRange = async (blob: Blob, start: number, end: number) => new Uint8Array(await blob.slice(start, end).arrayBuffer());
+/** Entries follow each other in the file, so reading ahead serves many small ones with a single read. */
+const WINDOW = 4 * 1024 * 1024;
+async function readAhead(source: ZipSource, start: number, end: number): Promise<Uint8Array> {
+  end = Math.min(end, source.blob.size);
+  const { window } = source;
+  if (window && start >= window.start && end <= window.start + window.bytes.length) return window.bytes.subarray(start - window.start, end - window.start);
+  if (end - start > WINDOW) return readRange(source.blob, start, end);
+  const bytes = await readRange(source.blob, start, start + WINDOW);
+  source.window = { start, bytes };
+  return bytes.subarray(0, Math.max(0, end - start));
+}
 
 export class ZipFormatError extends Error {}
 const damaged = () => new ZipFormatError('not a ZIP archive or is damaged');
@@ -86,25 +97,36 @@ export async function openZip(blob: Blob, maxEntries: number): Promise<ZipSource
   return { blob, entries, comment: decodeName(tail.subarray(end + 22, end + 22 + commentLength)) };
 }
 
-/** The stored (possibly compressed) bytes of an entry, as a slice of the archive. */
-export async function entryData(source: ZipSource, entry: ZipEntry): Promise<Blob> {
-  const header = await readRange(source.blob, entry.offset, entry.offset + 30), view = viewOf(header);
+/** Where the stored (possibly compressed) bytes of an entry start and end. */
+async function entryRange(source: ZipSource, entry: ZipEntry): Promise<[number, number]> {
+  const header = await readAhead(source, entry.offset, entry.offset + 30), view = viewOf(header);
   if (header.length < 30 || view.getUint32(0, true) !== LOCAL) throw new Error('The file is damaged (its header is missing).');
   const start = entry.offset + 30 + view.getUint16(26, true) + view.getUint16(28, true);
   if (start + entry.compressedSize > source.blob.size) throw new Error('The file is damaged (it is cut off).');
-  return source.blob.slice(start, start + entry.compressedSize);
+  return [start, start + entry.compressedSize];
 }
+/** The stored bytes of an entry, as a slice of the archive. */
+export const entryData = async (source: ZipSource, entry: ZipEntry) => source.blob.slice(...await entryRange(source, entry));
 
-const unpack = (data: Blob, method: number) => {
-  if (method !== STORE && method !== DEFLATE) throw new Error('The file uses a compression method this app does not support.');
-  return (method === STORE ? data.stream() : data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).getReader();
-};
+/** Feeds compressed bytes in small pieces: a decompressor unpacks a whole piece at once, however large the result is. */
+function pieces(bytes: Uint8Array): ReadableStream<Uint8Array<ArrayBuffer>> {
+  let at = 0;
+  return new ReadableStream({ pull(controller) {
+    if (at < bytes.length) controller.enqueue(bytes.slice(at, at += 32 * 1024)); else controller.close();
+  } }, { highWaterMark: 0 });
+}
+async function inflate(source: ZipSource, entry: ZipEntry, bytes = entry.compressedSize) {
+  const [start, end] = await entryRange(source, entry), stop = Math.min(end, start + bytes);
+  const data = stop - start <= WINDOW ? pieces(await readAhead(source, start, stop)) : source.blob.slice(start, stop).stream();
+  return data.pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+}
 /** The first bytes of an entry, enough to recognise its file type. Empty when the entry cannot be unpacked that far. */
 export async function peekZipEntry(source: ZipSource, entry: ZipEntry): Promise<Uint8Array> {
-  const data = await entryData(source, entry);
-  if (entry.method === STORE) return readRange(data, 0, 64);
-  if (entry.method !== DEFLATE) return new Uint8Array(0);
-  const reader = unpack(data, entry.method);
+  if (entry.method !== DEFLATE) {
+    const [start, end] = await entryRange(source, entry);
+    return entry.method === STORE ? readAhead(source, start, Math.min(end, start + 64)) : new Uint8Array(0);
+  }
+  const reader = await inflate(source, entry, 1024);
   try { return (await reader.read()).value ?? new Uint8Array(0); } catch { return new Uint8Array(0); }
   finally { await reader.cancel().catch(() => {}); }
 }
@@ -114,7 +136,15 @@ export async function peekZipEntry(source: ZipSource, entry: ZipEntry): Promise<
  * directory can be forged, so a decompression bomb is stopped by what it produces and not by what it claims.
  */
 export async function readZipEntry(source: ZipSource, entry: ZipEntry, count: (bytes: number) => void): Promise<Uint8Array> {
-  const reader = unpack(await entryData(source, entry), entry.method), parts: Uint8Array[] = [];
+  const changed = () => new Error('The file is damaged (its checksum does not match).');
+  if (entry.method === STORE) {
+    count(entry.compressedSize);
+    const bytes = (await readAhead(source, ...await entryRange(source, entry))).slice();
+    if (crc32(bytes) !== entry.crc) throw changed();
+    return bytes;
+  }
+  if (entry.method !== DEFLATE) throw new Error('The file uses a compression method this app does not support.');
+  const reader = await inflate(source, entry), parts: Uint8Array[] = [];
   let crc = 0;
   try {
     for (;;) {
@@ -126,7 +156,7 @@ export async function readZipEntry(source: ZipSource, entry: ZipEntry, count: (b
       parts.push(chunk.value);
     }
   } finally { await reader.cancel().catch(() => {}); }
-  if (crc !== entry.crc) throw new Error('The file is damaged (its checksum does not match).');
+  if (crc !== entry.crc) throw changed();
   return join(parts);
 }
 
@@ -158,9 +188,13 @@ export class ZipWriter {
   folder(name: string, time = dosTime(new Date())): void { this.record(name.replace(/\/*$/, '/'), time, STORE, 0, 0, 0, null); }
   /** Adds new content. */
   async add(name: string, data: Blob, time = dosTime(new Date())): Promise<void> {
-    let crc = 0;
-    const reader = data.stream().getReader();
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) crc = crc32(chunk.value, crc);
+    const content = heldBytes(data);
+    let crc = content ? crc32(content) : 0;
+    if (!content) {
+      const reader = data.stream().getReader();
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) crc = crc32(chunk.value, crc);
+    }
+    releaseBytes(data);
     this.record(name, time, STORE, crc, data.size, data.size, data);
   }
   /** Copies an entry of another archive without unpacking it. */

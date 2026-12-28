@@ -39,6 +39,26 @@ export function crc32(bytes: Uint8Array, seed = 0): number {
   return ~crc >>> 0;
 }
 
+/*
+ * Every read of a Blob is a round trip through the browser's storage process, which costs more than the work on a normal
+ * photo. While a job runs, the content of the Blobs it creates is therefore kept, so its next step does not read it back.
+ */
+let held: WeakMap<Blob, Uint8Array | (() => Uint8Array)> | null = null, holders = 0;
+export async function holdingBytes<T>(run: () => Promise<T>): Promise<T> {
+  holders++; held ??= new WeakMap();
+  try { return await run(); } finally { if (!--holders) held = null; }
+}
+export const holdBytes = (blob: Blob, content: Uint8Array | (() => Uint8Array)) => { held?.set(blob, content); };
+/** For results that outlive the step that made them. Without this, a finished archive would be kept twice. */
+export const releaseBytes = (blob: Blob) => { held?.delete(blob); };
+export function heldBytes(blob: Blob): Uint8Array | null {
+  let content = held?.get(blob);
+  if (typeof content === 'function') { content = content(); held!.set(blob, content); }
+  return content ?? null;
+}
+/** The content of a Blob. Callers must not change it. */
+export const bytesOf = async (blob: Blob) => heldBytes(blob) ?? new Uint8Array(await blob.arrayBuffer());
+
 /** Shorter ranges are copied: a reference costs more than the bytes it saves. */
 const SHARED_RANGE = 16 * 1024;
 /**
@@ -61,7 +81,9 @@ export function blobFromParts(parts: Uint8Array[], type: string, source: { blob:
     start = from; end = from + part.length;
   }
   flush();
-  return new Blob(out, { type });
+  const blob = new Blob(out, { type });
+  holdBytes(blob, () => join(parts));
+  return blob;
 }
 
 /** Inflates zlib or raw DEFLATE data, stopping once the output passes `limit`, so a small file cannot fill the memory. */

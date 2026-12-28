@@ -1,4 +1,5 @@
 import type { AiCleanLevel, MetaFile } from './types';
+import { holdBytes, holdingBytes } from './bytes';
 import { cleaningProblem, removeAiMetadataFromBlob, withoutLocation } from './metadata-cleaner';
 import { scanImageMetadata, type MetadataScan } from './metadata-reader';
 import { clearNativeLocation, rewriteNativeExif, stripAllMetadataFromBlob, stripGpsFromBlob, writeMetadataToBlob, type NativeEdit } from './metadata-writer';
@@ -105,12 +106,13 @@ export async function runImageTask<T extends ImageTask>(task: T, callbacks: Task
       case 'scan': return scanImageMetadata(task.blob);
       case 'thumbnail': return makeThumbnail(task.blob, task.portrait);
       case 'edit': {
-        const source = task.own ? new Blob([await task.blob.arrayBuffer()], { type: task.blob.type }) : task.blob;
+        const content = await task.blob.arrayBuffer(), source = task.own ? new Blob([content], { type: task.blob.type }) : task.blob;
+        holdBytes(source, new Uint8Array(content));
         return { ...await applyEdit(source, task.raw, task.edit), ...(task.own ? { source } : {}) };
       }
       case 'clean-zip': return cleanZipArchive(task.blob, task.name, task.options, callbacks);
       case 'zip-images': return extractZipImages(task.blob, task.name, { ...task.options, signal: callbacks.signal });
     }
   };
-  return await result() as TaskResult<T>;
+  return await holdingBytes(result) as TaskResult<T>;
 }

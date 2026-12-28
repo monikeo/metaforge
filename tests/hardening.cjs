@@ -241,6 +241,14 @@ test('Forged and runaway metadata is read in bounded time and stays cleanable', 
   }
   const damaged = await reader.scanImageMetadata(cases['EXIF count of 200 million']);assert.equal(damaged.rawMetadata.exif.Make, 'Evil', 'intact tags are still read');assert.match(damaged.privacyReport.inspectionWarning, /damaged/);
 });
+test('Large binary camera data does not slow reading or cleaning', async () => {
+  const notes = Buffer.alloc(60000, 7), photo = jpegWith(exifSegment(tiff([[0x010f, 2, ascii('Sony')]], [[0x927c, 7, notes], [0xa431, 2, ascii('SN-1')]], GPS)));
+  // Counts the property names looked at, because a time limit would depend on the machine.
+  const { entries } = Object; let looked = 0; Object.entries = (value) => { const list = entries(value); looked += list.length; return list; };
+  let scan; try { scan = await reader.scanImageMetadata(photo); } finally { Object.entries = entries; }
+  assert.equal(scan.privacyReport.hasGps, true); assert.equal(scan.privacyReport.hasDeviceSerial, true); assert.equal(scan.rawMetadata.exif.MakerNote.length, 60000);
+  assert.ok(looked < 2000, `looked at ${looked} entries`);
+});
 test('Randomly damaged images never hang, and cleaning them either works or reports an error', async () => {
   let seed = 7;const random = (limit) => (seed = (seed * 48271) % 2147483647) % limit;
   const samples = [[await bytesOf(jpegWith(exifSegment(tiff([[0x010f, 2, ascii('Sony')]], [[0x9286, 7, Buffer.from('UNICODE\0a')]], GPS)), xmpSegment(`${AI_SOURCE}<dc:title>T</dc:title>`))), 'image/jpeg'], [await bytesOf(pngWith(textChunk('parameters', 'Steps: 2, Sampler: E'))), 'image/png'], [webp, 'image/webp'], [await bytesOf(heif([['exif', tiff([[0x010f, 2, ascii('Sony')]], [], GPS)], ['xmp', xmp(AI_SOURCE)]], { version: 1, base: true, split: 2 })), 'image/heic']];
@@ -285,6 +293,17 @@ test('ZIP cleaning keeps old file names, repeated paths and self-extracting arch
   assert.deepEqual(report.entries.map((entry) => entry.outcome), ['cleaned', 'clean', 'cleaned', 'kept']);
   const unusual = await cleanZipArchive(rawZip([{ name: Buffer.from('odd.bin'), data: Buffer.from('zstd'), method: 93 }]), 'odd.zip', OPTIONS);
   assert.equal(unusual.report.entries[0].outcome, 'kept', 'a compression method this app cannot read is copied as it is');assert.ok((await bytesOf(unusual.blob)).includes('zstd'));
+});
+test('ZIP entries keep their contents wherever they fall in the read-ahead blocks, stored or compressed', async () => {
+  const zip = new JSZip(), expected = {}; let seed = 11; const noise = (length) => Buffer.from(Uint8Array.from({ length }, () => (seed = (seed * 48271) % 2147483647) & 255));
+  [100, 3 * 1048576, 1048570, 7, 5 * 1048576, 0, 4 * 1048576, 65536, 9 * 1048576, 1].forEach((length, index) => { const name = `data/${index}.bin`, data = index % 2 ? noise(length) : Buffer.alloc(length, index); expected[name] = data; zip.file(name, data, { compression: index % 3 ? 'DEFLATE' : 'STORE' }); });
+  const labelled = await bytesOf(jpegWith(xmpSegment(AI_SOURCE))), padded = Buffer.concat([labelled.subarray(0, -2), Buffer.alloc(5 * 1048576, 90), labelled.subarray(-2)]);
+  for (const [name, data, compression] of [['a.jpg', labelled, 'STORE'], ['b.jpg', padded, 'STORE'], ['c.jpg', padded, 'DEFLATE'], ['d.jpg', labelled, 'DEFLATE']]) zip.file(name, data, { compression });
+  const source = new Blob([await zip.generateAsync({ type: 'nodebuffer' })]), result = await cleanZipArchive(source, 'mixed.zip', { level: 'ai', keepAttribution: true, escalate: true, dropSystemFiles: true, dropAiSidecars: true });
+  const out = await JSZip.loadAsync(await bytesOf(result.blob), { checkCRC32: true });
+  for (const [name, data] of Object.entries(expected)) assert.ok(data.equals(await out.file(name).async('nodebuffer')), name);
+  for (const name of ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']) { const data = await out.file(name).async('nodebuffer'); assert.equal(data.includes('trainedAlgorithmicMedia'), false, name); assert.ok(data.length > (/[bc]/.test(name[0]) ? 5 * 1048576 : 100), name); }
+  assert.equal(result.report.counts.cleaned, 4);
 });
 test('ZIP cleaning refuses damaged files one by one, and hostile archives as a whole', async () => {
   const flipped = Buffer.from(png);flipped[flipped.length - 20] ^= 255;

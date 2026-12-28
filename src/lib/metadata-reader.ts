@@ -2,7 +2,7 @@ import exifr from 'exifr';
 import type { AiProvenanceReport, AiWorkflowInfo, MetaFile, PrivacyRiskReport } from './types';
 import { analyzePrivacyRisks } from './privacy-rules';
 import { isPromptKey, scanAiProvenance, type Region } from './ai-provenance';
-import { encodeText, inflateBytes, join, latin1, utf8 } from './bytes';
+import { bytesOf, encodeText, inflateBytes, join, latin1, utf8 } from './bytes';
 import { heifMetadata } from './heif';
 import { isExifSegment, isIccSegment, JPEG, jpegPacket, jpegSegments, jpegXmpPackets } from './jpeg';
 import { buildMetaFile, checkImageSize } from './meta-file';
@@ -73,7 +73,7 @@ async function readPngText(bytes: Uint8Array): Promise<PngTextContent> {
   return content;
 }
 export async function parsePngTextChunks(file: Blob): Promise<Record<string, string>> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bytes = await bytesOf(file);
   return imageFormat(bytes) === 'image/png' ? (await readPngText(bytes)).text : {};
 }
 /** Decodes an ImageMagick "Raw profile type …" value: the profile name, its length, then hexadecimal bytes. */
@@ -132,7 +132,7 @@ export function detectAiWorkflow(metadata: any, pngChunks: Record<string, string
     workflow: pngChunks.workflow || metadata?.workflow || ''
   };
 
-  const serialized = JSON.stringify(combined);
+  const serialized = JSON.stringify(combined, (_key, value) => ArrayBuffer.isView(value) ? undefined : value);
 
   // 1. ComfyUI Detection
   const hasComfyPrompt = JSON.stringify(combined.prompt).includes('class_type') && JSON.stringify(combined.prompt).includes('inputs');
@@ -260,10 +260,10 @@ export interface MetadataScan {
  * Reads and analyses an image's metadata without decoding the picture: AI labels, AI workflow, and privacy findings.
  * Runs in a worker for the app, and again on every cleaned file to verify what will be downloaded.
  */
-export async function scanImageMetadata(file: Blob, preloaded?: ArrayBuffer): Promise<MetadataScan> {
-  const buffer = preloaded ?? await file.arrayBuffer();
-  if (!buffer.byteLength) throw new Error('The image is empty.');
-  const bytes = new Uint8Array(buffer), format = imageFormat(bytes), embedded = readEmbeddedSnapshot(bytes);
+export async function scanImageMetadata(file: Blob): Promise<MetadataScan> {
+  const bytes = await bytesOf(file);
+  if (!bytes.length) throw new Error('The image is empty.');
+  const format = imageFormat(bytes), embedded = readEmbeddedSnapshot(bytes);
   const raw: RawMetadata = {}, unpacked: Region[] = [], xmpPackets: string[] = [];
   let warning = '', png: PngTextContent | null = null;
   const warn = (message: string) => { warning ||= message; };
