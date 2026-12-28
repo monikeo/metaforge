@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { chromium, firefox, webkit } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const { collectPageErrors } = require('./page-errors.cjs');
 const engine = process.env.BROWSER_ENGINE || 'firefox';
 const base = process.env.BASE_URL || 'http://127.0.0.1:3100';
 
@@ -8,7 +9,7 @@ const base = process.env.BASE_URL || 'http://127.0.0.1:3100';
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', acceptDownloads: true });
   const page = await context.newPage();
   const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+  collectPageErrors(page, errors);
   page.on('dialog', (dialog) => dialog.accept());
   page.setDefaultTimeout(15000);
   const pass = (name) => console.log(`PASS ${engine}: ${name}`);
@@ -115,7 +116,7 @@ const base = process.env.BASE_URL || 'http://127.0.0.1:3100';
     pass('documentation return links preserve imported images');
     // Inspect standalone documentation in its own tab, preserving the editing session.
     const docs = await context.newPage();
-    docs.on('pageerror', error => errors.push(error.message));
+    collectPageErrors(docs, errors);
     for (const route of ['/about', '/tutorial', '/does-not-exist']) {
       await docs.goto(base + route);
       await docs.waitForLoadState('networkidle');

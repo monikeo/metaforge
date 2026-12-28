@@ -2,13 +2,14 @@
 const { chromium, firefox, webkit } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const assert=require('node:assert/strict'),fs=require('node:fs');
 const JSZip=require('jszip'),exifr=require('exifr');
+const {collectPageErrors}=require('./page-errors.cjs');
 const base=process.env.BASE_URL || 'http://127.0.0.1:3100';
 (async()=>{
  const engine=process.env.BROWSER_ENGINE || 'firefox';
  const browser=await ({chromium,firefox,webkit}[engine]).launch({headless:true,...(engine === 'chromium' && process.env.BROWSER_CHANNEL ? {channel:process.env.BROWSER_CHANNEL} : {})});
  const context=await browser.newContext({viewport:{width:1440,height:1000},acceptDownloads:true});
  await context.addInitScript(() => window.addEventListener('error', event => console.error('SCRIPT ERROR LOCATION', event.filename, event.lineno, event.colno)));
- const page=await context.newPage(),errors=[];page.on('pageerror',e=>{console.error('BROWSER ERROR',page.url(),e.stack);errors.push(e.message)});
+ const page=await context.newPage(),errors=[];collectPageErrors(page,errors);
  page.on('console',message=>{if(message.text().startsWith('SCRIPT ERROR LOCATION'))console.error(message.text())});
  const log=(message)=>console.log(`PASS ${message}`);
  try{
@@ -174,7 +175,7 @@ const base=process.env.BASE_URL || 'http://127.0.0.1:3100';
  }
  assert.deepEqual(errors,[]);log('Docs, guide, 404 and no browser runtime errors');
  const touch=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:engine !== 'firefox',deviceScaleFactor:2,reducedMotion:'reduce'});
- const phone=await touch.newPage();phone.on('pageerror',error=>errors.push(error.message));await phone.goto(base);
+ const phone=await touch.newPage();collectPageErrors(phone,errors);await phone.goto(base);
  await phone.getByRole('button',{name:'Load Sample (GPS + Sony EXIF)',exact:true}).tap();
  await phone.getByRole('button',{name:'Download image',exact:true}).waitFor();
  const size=await phone.getByRole('button',{name:'AI BYOK Settings',exact:true}).boundingBox();assert.ok(size.width>=44&&size.height>=44);

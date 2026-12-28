@@ -26,7 +26,9 @@ npm audit
 
 The regression suite uses Node's assertions and TypeScript already installed in this project. It verifies actual image metadata bytes, Unicode round trips, location cleaning, AI label detection and removal (C2PA, IPTC source types, prompts) with unchanged pixel data and no false positives on look-alike words, Ultra HDR gain maps and MPF indexes across edits, lossless GIF cleaning, ZIP archive cleaning (folders, names, dates, nested archives, sidecar and system files, fallback stripping, decompression-bomb and forged-size limits, encrypted and invalid archives), immutable history, concurrent edits, batch results and cancellation, presets, filenames, sitemap validation, EXIF date and UTF-8 encoding, snapshot integrity against edits made by other tools, AI batch generation with a mocked Gemini client, and CSV/JSON export escaping. Browser decoding is verified separately from the test suite's Image stub.
 
-For browser QA, install Firefox through the included Playwright dependency, start the production app on port 3100, and run:
+`npm test` also runs `tests/hardening.cjs`: private data planted in every known metadata carrier must be gone after cleaning, single-tag edits must keep everything else, and forged or randomly damaged files must be handled within a time limit.
+
+For browser QA, install Firefox and WebKit through the included Playwright dependency, start the production app on port 3100, and run:
 
 ```sh
 npx playwright install firefox webkit
@@ -36,9 +38,9 @@ npm start -- --port 3100
 npm run test:browser
 ```
 
-`BASE_URL` overrides the preview URL. Firefox is the default. To repeat both suites in Edge, set `BROWSER_ENGINE=chromium` and `BROWSER_CHANNEL=msedge`; without a channel, Chromium uses Playwright's installed browser. Set `BROWSER_ENGINE=webkit` for Safari-engine coverage. `PLAYWRIGHT_MODULE` can point to an existing Playwright installation. Browser QA checks navigation, browser history, modal focus and resizing, header controls, downloads, core workflows, and widths from 320px to 1920px. Screenshots and test logs are local artifacts and are ignored by Git.
+`BASE_URL` overrides the preview URL. Firefox is the default. To repeat the suites in Edge, set `BROWSER_ENGINE=chromium` and `BROWSER_CHANNEL=msedge`; without a channel, Chromium uses Playwright's installed browser. Set `BROWSER_ENGINE=webkit` for Safari-engine coverage. `PLAYWRIGHT_MODULE` can point to an existing Playwright installation. It runs four suites: `interactions` (navigation, history, dialogs, header controls), `browser-audit` (core workflows and widths from 320px to 1920px), `features` (imports, exports, ZIPs, presets and unsupported or damaged files; it checks the contents of every download and that nothing is sent to another server; `ONLY=text` runs matching checks), and `ui-behaviour` (keyboard, focus, labels and touch targets). Screenshots and test logs are local artifacts and are ignored by Git.
 
-`npm run test:apple` checks WebKit with iPad and iPhone touch/viewport emulation, portrait/landscape navigation, settings and actual metadata downloads. This is separate from `npm run test:safari`, which uses Apple's SafariDriver on macOS or an iPadOS Simulator. The GitHub Actions workflow runs the three browser engines, native macOS Safari, and native iPadOS Simulator Safari. Physical device and software-keyboard testing remains a separate hardware check.
+`npm run test:apple` checks WebKit with iPad and iPhone touch/viewport emulation, portrait/landscape navigation, settings and actual metadata downloads. This is separate from `npm run test:safari`, which uses Apple's SafariDriver on macOS or an iPadOS Simulator. `npm run test:android` checks Chrome with the profiles of three Android phones, a foldable and a tablet (touch, screen size, pixel density and user agent); `DEVICE=Pixel` limits the run. The GitHub Actions workflow runs the three browser engines, the Android and Apple emulation, native macOS Safari, and native iPadOS Simulator Safari. Physical device and software-keyboard testing remains a separate hardware check.
 
 For an online development smoke check, point `BASE_URL` at the dev server and set `TEST_DEVELOPMENT=1`. The production run also tests workspace navigation with the network disabled. Style scanning is limited to `src/` so QA artifacts do not trigger development rebuilds.
 
@@ -49,7 +51,7 @@ Development and production builds use Webpack because Turbopack repeatedly faile
 ## Working with images
 
 - **Import:** choose files, drop images, whole folders or ZIP archives onto the page, or paste a copied image or screenshot (Ctrl/⌘+V). Dropping a file anywhere in the studio imports it rather than navigating away from your session. The images inside a ZIP (and ZIPs inside it) join the queue; on the AI Label Remover page a dropped ZIP is cleaned into a new archive instead. Unsupported files (SVG, BMP, documents) are skipped up front and reported, and an unreadable file in a dropped folder no longer cancels the rest of the drop.
-- **Batch jobs:** GPS removal, sanitizing, presets, bulk edits, renames, and AI SEO run one image at a time. A running job can be cancelled from the header or the Batch Processing view; images already processed keep their changes.
+- **Batch jobs:** GPS removal, sanitizing, presets, bulk edits, renames, and AI SEO report progress per image. Imports can be cancelled too. A running job can be cancelled from the header or the Batch Processing view; images already processed keep their changes.
 - **AI SEO in bulk:** with a Gemini key configured, *Batch Edit → AI SEO* (or the command menu) generates a title, caption, alt text, and keywords for selected images. It can skip images that are already complete and either save results into the files or keep them as drafts. Key, permission, and quota errors stop the job instead of failing every remaining image.
 - **Exports:** single images, a ZIP of all or selected images, a JSON catalog, and a CSV spreadsheet (titles, captions, keywords, attribution, camera data, GPS, privacy findings, and AI label findings). CSV cells that start with formula characters are prefixed so spreadsheets do not execute them.
 
@@ -93,6 +95,9 @@ This removes metadata only. Invisible watermarks embedded in the pixels (such as
 
 ## Data and privacy
 
+- A Content-Security-Policy (`next.config.ts`) makes the browser refuse connections to anything except this app and the Gemini API. Pages are static, so `script-src` needs `'unsafe-inline'` for the scripts Next.js adds.
+- Files are read and cleaned in up to three Web Workers with a time limit per file, so a damaged or hostile file cannot freeze the page. Workers stop after a few idle seconds. Without worker support, the same code runs on the page.
+- When metadata exists but cannot be read, the Privacy Shield says so instead of reporting the image as clean.
 - Parsing, metadata writing, cleaning, history, JSON, and ZIP generation run locally in JavaScript. Images and their history remain in memory and are lost when the page reloads. Original source files are never overwritten.
 - Manual title, caption, alt text, and keyword editing works with AI disabled. Saving writes the draft into the downloadable image.
 - Explicit Gemini analysis sends a re-encoded image preview directly to Google. Embedded source metadata is removed from that preview. Disabling AI cancels an active request; network failures, timeouts, malformed responses, and quota errors are surfaced without overwriting the draft.
@@ -109,11 +114,12 @@ This removes metadata only. Invisible watermarks embedded in the pixels (such as
 | JPEG | EXIF, GPS, IPTC, XMP, camera metadata | Native EXIF and Unicode XMP edits; metadata packet removal |
 | PNG | EXIF and uncompressed/compressed text chunks | XMP and native EXIF edits; metadata chunk removal preserving image data and animation |
 | WebP | EXIF and XMP packets | XMP and native EXIF edits; metadata chunk removal preserving image data and animation |
-| TIFF / HEIC | Metadata where supported by the parser | JSON export; cleaning converts to PNG if the browser can decode the image |
-| AVIF | Metadata where supported by the parser | JSON export; cleaning converts to PNG when decoded by the browser |
+| TIFF | EXIF, GPS, IPTC, XMP | JSON export; cleaning converts to PNG if the browser can decode the image (Safari can) |
+| HEIC | EXIF, GPS, XMP, colour profile | JSON export; cleaning converts to PNG if the browser can decode the image (Safari can) |
+| AVIF | EXIF, GPS, XMP, colour profile | JSON export; cleaning converts to PNG |
 | GIF | Preview, comments, and XMP | Lossless cleaning of comments, XMP, application blocks, and appended data; frames and looping are kept |
 
-Imports validate file signatures and allow up to 100 MB per image, with a queue limit of 500 images and 256 MB of source files. Browser canvas conversion is limited to 64 megapixels. Corrupt or unsupported writes produce an error and retain the last valid image.
+Imports validate file signatures and allow up to 100 MB per image, with a queue limit of 500 images and 256 MB of source files. Browser canvas conversion is limited to 64 megapixels. Corrupt or unsupported writes produce an error and retain the last valid image. TIFF and HEIC files that the browser cannot draw but that carry EXIF are imported with a placeholder, so their metadata can still be read and exported.
 
 Custom tags are stored in a MetaForge XMP namespace. Standard title, description, creator, rights, and keywords are also written as Dublin Core XMP; accessible alt text uses the IPTC XMP accessibility property. Other applications may not display custom fields. Existing IPTC editorial fields migrate to XMP when edited.
 

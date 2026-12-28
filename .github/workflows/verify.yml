@@ -47,9 +47,11 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - run: npm run build
-      - run: node tests/with-server.cjs tests/interactions.cjs tests/browser-audit.cjs
+      - run: node tests/with-server.cjs tests/interactions.cjs tests/browser-audit.cjs tests/features.cjs tests/ui-behaviour.cjs
       - if: matrix.browser == 'webkit'
         run: node tests/with-server.cjs tests/apple-devices.cjs
+      - if: matrix.browser == 'chromium'
+        run: node tests/with-server.cjs tests/android-devices.cjs
       - if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
