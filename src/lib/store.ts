@@ -156,6 +156,8 @@ export interface MetaForgeState {
   // File mutations
   addFiles: (newFiles: File[]) => Promise<boolean>;
   removeFile: (id: string) => void;
+  /** Makes the small list preview of an image, once. */
+  loadThumbnail: (id: string) => Promise<void>;
   clearFiles: () => void;
 
   // Metadata operations
@@ -321,6 +323,16 @@ let importGeneration = 0;
 let activeBatch: { controller: AbortController; type: BatchJob['type'] } | null = null;
 let cancelRequested = false;
 let activeImport: { cancelled: boolean } | null = null;
+const loadingThumbnails = new Set<string>();
+/**
+ * React keeps the previous render of every component, and with it the queue as it was: hundreds of megabytes after a
+ * large batch. One more update replaces that copy, so removed images are really freed.
+ */
+let forgetTimer: ReturnType<typeof setTimeout> | undefined;
+const forgetRemoved = () => {
+  clearTimeout(forgetTimer);
+  forgetTimer = setTimeout(() => useMetaForgeStore.setState((state) => ({ files: [...state.files] })), 100);
+};
 
 export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => {
   const notify = (title: string, error: unknown) => get().addToast({ type: 'error', title, description: errorMessage(error) });
@@ -336,7 +348,9 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
   };
   const commit = (before: MetaFile, after: MetaFile, action: string, actor: MetadataHistoryItem['actor'] = 'User') => {
     const current = get().files.find((f) => f.id === before.id);
-    if (!current) { releaseUrls(after); return false; }
+    if (!current) { releaseUrls({ ...after, gridUrl: null }); return false; }
+    // Edits keep the pixels, so the small preview stays valid unless the format changed.
+    after = { ...after, gridUrl: after.type === current.type ? current.gridUrl : undefined };
     releaseUrls(current, after);
     set((state) => ({ files: state.files.map((file) => {
       if (file.id !== before.id) return file;
@@ -360,7 +374,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
   const edit = async (file: MetaFile, change: ImageEdit): Promise<MetaFile> => {
     const { blob, scan, source } = await runTask({ kind: 'edit', blob: blobOf(file), raw: file.rawMetadata, edit: change, own: !file.inMemory });
     const parsed = await buildMetaFile(new File([blob], safeFilename(file.name, blob.type), { type: blob.type, lastModified: file.lastModified }), scan);
-    return { ...file, ...parsed, id: file.id, originalBlob: source ?? file.originalBlob, inMemory: true, modifiedBlob: blob, gridUrl: blob.type === file.type ? file.gridUrl : undefined, history: file.history };
+    return { ...file, ...parsed, id: file.id, originalBlob: source ?? file.originalBlob, inMemory: true, modifiedBlob: blob, history: file.history };
   };
   const mutate = (id: string, action: string, transform: (file: MetaFile) => Promise<MetaFile>) => run(action, async () => {
     const file = get().files.find((f) => f.id === id);
@@ -512,15 +526,13 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
               checkImageSize(file);
               if (count >= QUEUE_LIMITS.files || bytes + file.size > QUEUE_LIMITS.bytes) throw new Error('The queue is limited to 500 images and 256 MB. Export and clear some images before importing more.');
               count++; bytes += file.size; reserved = true;
-              const { scan, thumbnail } = await runTask({ kind: 'scan', blob: file, thumbnail: true });
-              const item = await buildMetaFile(file, scan);
+              const item = await buildMetaFile(file, await runTask({ kind: 'scan', blob: file }));
               if (generation !== importGeneration) { releaseUrls(item); return; }
               item.name = safeFilename(item.name, item.type);
-              if (thumbnail) item.gridUrl = URL.createObjectURL(thumbnail);
               parsed[index] = item; imported++;
             } catch (error) {
               if (reserved) { count--; bytes -= file.size; }
-              parsed[index] = null; errors.push(`${file.name}: ${errorMessage(error)}`);
+              parsed[index] = null; errors[index] = `${file.name}: ${errorMessage(error)}`;
             }
             if (!stopped()) show();
           }
@@ -531,9 +543,23 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
         if (generation !== importGeneration) { for (const item of parsed.slice(shown)) if (item) releaseUrls(item); return false; }
         show(true);
         if (job.cancelled) { get().addToast({ type: 'warning', title: 'Import Cancelled', description: `${imported} of ${files.length} image(s) were added before cancelling.` }); return false; }
-        get().addToast({ type: errors.length ? imported ? 'warning' : 'error' : 'success', title: errors.length ? 'Import Finished with Errors' : 'Files Imported', description: `${imported} image(s) imported.${errors.length ? ` ${errors.length} could not be added. ${errors[0]}` : ''}` });
-        return errors.length === 0;
+        // In the order the files were chosen, whichever finished first.
+        const failed = errors.filter(Boolean), reasons = `${failed.slice(0, 3).join(' ')}${failed.length > 3 ? ` …and ${failed.length - 3} more.` : ''}`;
+        get().addToast({ type: failed.length ? imported ? 'warning' : 'error' : 'success', title: failed.length ? 'Import Finished with Errors' : 'Files Imported', description: `${imported} image(s) imported.${failed.length ? ` ${failed.length} could not be added. ${reasons}` : ''}` });
+        return !failed.length;
       });
+    },
+    loadThumbnail: async (id) => {
+      const file = get().files.find((item) => item.id === id);
+      if (!file || file.gridUrl !== undefined || loadingThumbnails.has(id)) return;
+      loadingThumbnails.add(id);
+      // Small files are shown as they are. HEIC and TIFF only decode in an <img>, and only in some browsers.
+      const usable = file.size > 64 * 1024 && file.width && file.height && !['image/heic', 'image/tiff'].includes(file.type);
+      const small = usable ? await runTask({ kind: 'thumbnail', blob: blobOf(file), portrait: file.width! <= file.height! }).catch(() => null) : null;
+      loadingThumbnails.delete(id);
+      if (!get().files.some((item) => item.id === id && item.gridUrl === undefined && item.type === file.type)) return;
+      const gridUrl = small && URL.createObjectURL(small);
+      set((state) => ({ files: state.files.map((item) => item.id === id ? { ...item, gridUrl } : item) }));
     },
     removeFile: (id) => {
       const file = get().files.find((f) => f.id === id); if (file) releaseUrls(file);
@@ -544,8 +570,9 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
         const compareFileIds: [string | null, string | null] = [first, right ?? files.find((item) => item.id !== first)?.id ?? null];
         return { files, activeFileId: state.activeFileId === id ? files[0]?.id || null : state.activeFileId, selectedFileIds: state.selectedFileIds.filter((value) => value !== id), compareFileIds };
       });
+      forgetRemoved();
     },
-    clearFiles: () => { importGeneration++; get().files.forEach((f) => releaseUrls(f)); set({ files: [], activeFileId: null, selectedFileIds: [], compareFileIds: [null, null], searchQuery: '' }); },
+    clearFiles: () => { importGeneration++; get().files.forEach((f) => releaseUrls(f)); set({ files: [], activeFileId: null, selectedFileIds: [], compareFileIds: [null, null], searchQuery: '' }); forgetRemoved(); },
     updateTag: (id, section, key, value) => editTag(id, section, key, value), deleteTag: (id, section, key) => editTag(id, section, key, undefined, true),
     stripGps: (id) => mutate(id, 'GPS Removed', removeGps),
     stripAllGps: () => {

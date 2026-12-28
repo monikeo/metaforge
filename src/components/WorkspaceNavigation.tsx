@@ -5,7 +5,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { useMetaForgeStore } from '@/lib/store';
 import { workspaceView } from '@/lib/navigation';
 
-function syncWorkspaceFromLocation() {
+export function syncWorkspaceFromLocation() {
   useMetaForgeStore.setState({
     ...(window.location.pathname === '/' ? { currentView: workspaceView(new URL(window.location.href).searchParams.get('view')) } : {}),
     isCommandPaletteOpen: false,

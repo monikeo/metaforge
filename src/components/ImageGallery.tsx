@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { memo, useCallback, useState } from 'react';
 import { useMetaForge } from '@/lib/store';
 import { formatBytes } from '@/lib/format';
+import type { MetaFile } from '@/lib/types';
 import { 
   MapPin, 
   Sparkles, 
@@ -20,8 +21,102 @@ import {
 } from 'lucide-react';
 import BatchActionsModal from './Batch/BatchActionsModal';
 import ConfirmDialog from './ConfirmDialog';
+import Thumbnail from './Thumbnail';
 
 const FORMAT_OPTIONS: [string, string][] = [['image/jpeg', 'JPEG'], ['image/png', 'PNG'], ['image/webp', 'WebP'], ['image/avif', 'AVIF'], ['image/heic', 'HEIC'], ['image/tiff', 'TIFF'], ['image/gif', 'GIF']];
+
+interface GalleryRowProps {
+  file: MetaFile; isActive: boolean; isSelected: boolean;
+  onOpen: (id: string) => void; onToggle: (id: string) => void; onRemove: (file: MetaFile) => void;
+}
+/** One image. Memoized, so a batch job over 500 images re-renders one row per step instead of all of them. */
+const GalleryRow = memo(function GalleryRow({ file, isActive, isSelected, onOpen, onToggle, onRemove }: GalleryRowProps) {
+  const hasGps = file.privacyReport.hasGps, isAi = file.aiWorkflow.detected, hasSeo = Boolean(file.seoData?.title && file.seoData?.altText);
+  return (
+    <div
+      role="group"
+      aria-label={file.name}
+      aria-current={isActive || undefined}
+      tabIndex={0}
+      onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(file.id); } }}
+      onClick={() => onOpen(file.id)}
+      className={`group relative flex items-center gap-2.5 p-2 rounded-xl border transition cursor-pointer select-none shrink-0 [content-visibility:auto] [contain-intrinsic-size:auto_5rem] ${
+        isActive
+          ? 'bg-neutral-800/90 border-purple-500 shadow-md'
+          : 'bg-neutral-900/60 border-neutral-800 hover:bg-neutral-850 hover:border-neutral-700'
+      }`}
+    >
+      {/* Checkbox (Touch target friendly) */}
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); onToggle(file.id); }}
+        className="text-neutral-500 hover:text-white p-2 min-h-[40px] min-w-[40px] flex items-center justify-center"
+        title="Select file"
+        aria-label={`${isSelected ? 'Deselect' : 'Select'} ${file.name}`}
+        aria-pressed={isSelected}
+      >
+        {isSelected ? <CheckSquare className="w-4 h-4 text-purple-400" /> : <Square className="w-4 h-4 opacity-50 group-hover:opacity-100" />}
+      </button>
+
+      {/* Thumbnail */}
+      <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-neutral-950 border border-neutral-800">
+        <Thumbnail file={file} />
+        {file.isDirty && <span className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-purple-500 ring-2 ring-neutral-950" title="Modified in memory" />}
+      </div>
+
+      {/* File Info & Badges */}
+      <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+        <span className={`text-xs font-semibold truncate pr-8 ${isActive ? 'text-white' : 'text-neutral-300'}`}>
+          {file.name}
+        </span>
+
+        <div className="truncate pr-8 text-[11px] text-neutral-400 font-mono">
+          {formatBytes(file.size)}{file.width && file.height ? ` · ${file.width}×${file.height}` : ''}
+        </div>
+
+        {/* Badges */}
+        <div className="flex flex-wrap items-center gap-1 mt-0.5">
+          {hasGps && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
+              <MapPin className="w-2.5 h-2.5" /> GPS
+            </span>
+          )}
+          {file.aiProvenance.status === 'LABELED' && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30" title="Carries C2PA or IPTC AI label metadata">
+              <ScanEye className="w-2.5 h-2.5" /> AI label
+            </span>
+          )}
+          {isAi && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
+              <Sparkles className="w-2.5 h-2.5" /> {file.aiWorkflow.type}
+            </span>
+          )}
+          {hasSeo && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+              <Check className="w-2.5 h-2.5" /> SEO
+            </span>
+          )}
+          {file.privacyReport.riskLevel === 'HIGH' && !hasGps && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+              <ShieldAlert className="w-2.5 h-2.5" /> Risk
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Delete Button (Touch-accessible on mobile without needing hover) */}
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); onRemove(file); }}
+        className="absolute top-1 right-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 p-1.5 rounded-lg text-neutral-400 hover:text-rose-400 hover:bg-neutral-800 transition min-w-8 min-h-8 flex items-center justify-center"
+        title="Remove file"
+        aria-label={`Remove ${file.name}`}
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+});
 
 /** `fill` lets the list take the remaining height of a flex column instead of using a viewport-based cap. */
 export default function ImageGallery({ fill = false }: { fill?: boolean }) {
@@ -70,6 +165,8 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
   });
 
   const isAllSelected = files.length > 0 && selectedFileIds.length === files.length;
+  const selected = new Set(selectedFileIds);
+  const requestRemoval = useCallback((file: MetaFile) => { if (file.isDirty) setConfirmRemoveId(file.id); else removeFile(file.id); }, [removeFile]);
 
   return (
     <div className={`flex flex-col gap-3 ${fill ? 'flex-1 min-h-0' : ''}`}>
@@ -129,7 +226,7 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
           </span>
           <button
             onClick={() => setIsBatchModalOpen(true)}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white transition flex items-center gap-1.5 shadow-sm touch-target sm:min-h-0 sm:min-w-0"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-purple-600 hover:bg-purple-550 text-white transition flex items-center gap-1.5 shadow-sm touch-target sm:min-h-0 sm:min-w-0"
           >
             <Layers className="w-3.5 h-3.5" />
             Batch Edit
@@ -230,115 +327,17 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
             </button>
           </div>
         )}
-        {filteredFiles.map((file) => {
-          const isActive = file.id === activeFileId;
-          const isSelected = selectedFileIds.includes(file.id);
-          const hasGps = file.privacyReport.hasGps;
-          const isAi = file.aiWorkflow.detected;
-          const hasSeo = Boolean(file.seoData?.title && file.seoData?.altText);
-
-          return (
-            <div
-              key={file.id}
-              role="group"
-              aria-label={file.name}
-              tabIndex={0}
-              onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setActiveFile(file.id); } }}
-              onClick={() => setActiveFile(file.id)}
-              className={`group relative flex items-center gap-2.5 p-2 rounded-xl border transition cursor-pointer select-none ${
-                isActive
-                  ? 'bg-neutral-800/90 border-purple-500 shadow-md'
-                  : 'bg-neutral-900/60 border-neutral-800 hover:bg-neutral-850 hover:border-neutral-700'
-              }`}
-            >
-              {/* Checkbox (Touch target friendly) */}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleSelectFile(file.id);
-                }}
-                className="text-neutral-500 hover:text-white p-2 min-h-[40px] min-w-[40px] flex items-center justify-center"
-                title="Select file"
-                aria-label={`${isSelected ? 'Deselect' : 'Select'} ${file.name}`}
-                aria-pressed={isSelected}
-              >
-                {isSelected ? (
-                  <CheckSquare className="w-4 h-4 text-purple-400" />
-                ) : (
-                  <Square className="w-4 h-4 opacity-50 group-hover:opacity-100" />
-                )}
-              </button>
-
-              {/* Thumbnail */}
-              <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-neutral-950 border border-neutral-800">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={file.thumbnailUrl}
-                  alt={file.name}
-                  className="w-full h-full object-cover"
-                />
-                {file.isDirty && (
-                  <span className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-purple-500 ring-2 ring-neutral-950" title="Modified in memory" />
-                )}
-              </div>
-
-              {/* File Info & Badges */}
-              <div className="flex-1 min-w-0 flex flex-col gap-0.5">
-                <span className={`text-xs font-semibold truncate pr-6 ${isActive ? 'text-white' : 'text-neutral-300'}`}>
-                  {file.name}
-                </span>
-
-                <div className="truncate text-[11px] text-neutral-400 font-mono">
-                  {formatBytes(file.size)}{file.width && file.height ? ` · ${file.width}×${file.height}` : ''}
-                </div>
-
-                {/* Badges */}
-                <div className="flex flex-wrap items-center gap-1 mt-0.5">
-                  {hasGps && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                      <MapPin className="w-2.5 h-2.5" /> GPS
-                    </span>
-                  )}
-                  {file.aiProvenance.status === 'LABELED' && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30" title="Carries C2PA or IPTC AI label metadata">
-                      <ScanEye className="w-2.5 h-2.5" /> AI label
-                    </span>
-                  )}
-                  {isAi && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                      <Sparkles className="w-2.5 h-2.5" /> {file.aiWorkflow.type}
-                    </span>
-                  )}
-                  {hasSeo && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      <Check className="w-2.5 h-2.5" /> SEO
-                    </span>
-                  )}
-                  {file.privacyReport.riskLevel === 'HIGH' && !hasGps && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                      <ShieldAlert className="w-2.5 h-2.5" /> Risk
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Delete Button (Touch-accessible on mobile without needing hover) */}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (file.isDirty) setConfirmRemoveId(file.id); else removeFile(file.id);
-                }}
-                className="absolute top-1 right-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 p-1.5 rounded-lg text-neutral-400 hover:text-rose-400 hover:bg-neutral-800 transition min-w-8 min-h-8 flex items-center justify-center"
-                title="Remove file"
-                aria-label={`Remove ${file.name}`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          );
-        })}
+        {filteredFiles.map((file) => (
+          <GalleryRow
+            key={file.id}
+            file={file}
+            isActive={file.id === activeFileId}
+            isSelected={selected.has(file.id)}
+            onOpen={setActiveFile}
+            onToggle={toggleSelectFile}
+            onRemove={requestRemoval}
+          />
+        ))}
       </div>
 
       {/* Batch Actions Modal */}

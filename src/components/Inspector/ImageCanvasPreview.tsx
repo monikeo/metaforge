@@ -55,8 +55,10 @@ export default function ImageCanvasPreview({ file }: ImageCanvasPreviewProps) {
     setIsEditingName(false);
   };
 
-  const handleZoomIn = () => setScale((s) => Math.min(s + 0.25, 4));
-  const handleZoomOut = () => setScale((s) => Math.max(s - 0.25, 0.5));
+  // The image can only be dragged while it is larger than the frame, so it returns to the middle once it fits again.
+  const zoomTo = (next: number) => { setScale(next); if (next <= 1) setPosition({ x: 0, y: 0 }); };
+  const handleZoomIn = () => zoomTo(Math.min(scale + 0.25, 4));
+  const handleZoomOut = () => zoomTo(Math.max(scale - 0.25, 0.5));
   const handleReset = () => {
     setScale(1);
     setPosition({ x: 0, y: 0 });
@@ -162,7 +164,7 @@ export default function ImageCanvasPreview({ file }: ImageCanvasPreviewProps) {
               />
               <button
                 onClick={handleSaveName}
-                className="p-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer touch-press"
+                className="p-2 rounded-lg bg-purple-600 hover:bg-purple-550 text-white min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer touch-press"
                 title="Save filename"
               >
                 <Check className="w-3.5 h-3.5" />
@@ -232,7 +234,7 @@ export default function ImageCanvasPreview({ file }: ImageCanvasPreviewProps) {
           <button
             aria-label="Download image"
             onClick={() => exportSingle(file.id)}
-            className="ml-1 flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white shadow-md transition min-h-[36px] cursor-pointer touch-press"
+            className="ml-1 flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-550 text-white shadow-md transition min-h-[36px] cursor-pointer touch-press"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Download</span>
@@ -296,7 +298,12 @@ export default function ImageCanvasPreview({ file }: ImageCanvasPreviewProps) {
           <img
             src={file.thumbnailUrl}
             alt={file.name}
-            className="max-h-[calc(100%-1rem)] max-w-[calc(100%-1rem)] object-contain pointer-events-none rounded shadow-2xl"
+            // Large photos decode in the background. The small preview fills the space until they are ready.
+            decoding="async"
+            width={file.width}
+            height={file.height}
+            style={file.gridUrl && file.type === 'image/jpeg' ? { backgroundImage: `url(${file.gridUrl})`, backgroundSize: 'cover' } : undefined}
+            className="h-auto w-auto max-h-[calc(100%-1rem)] max-w-[calc(100%-1rem)] object-contain pointer-events-none rounded shadow-2xl"
           />
         </div>
 
@@ -307,6 +314,7 @@ export default function ImageCanvasPreview({ file }: ImageCanvasPreviewProps) {
           <span>{file.width && file.height ? `${file.width}×${file.height} px` : 'N/A'}</span>
           <span className="hidden xs:inline" aria-hidden="true">•</span>
           <span className="hidden xs:inline">{formatBytes(file.size)}</span>
+          {file.noPreview && <span className="sr-only">No preview in this browser</span>}
         </div>
 
         {/* Zoom controls float over the image. Double clicks here must not toggle zoom on the canvas behind them. */}
@@ -319,6 +327,7 @@ export default function ImageCanvasPreview({ file }: ImageCanvasPreviewProps) {
           <button
             onClick={handleZoomOut}
             title="Zoom Out"
+            disabled={scale <= 0.5}
             className="p-2 sm:p-1.5 rounded-lg hover:bg-neutral-800 text-neutral-300 transition min-w-[32px] min-h-[32px] flex items-center justify-center cursor-pointer touch-press"
           >
             <ZoomOut className="w-3.5 h-3.5" />
@@ -329,6 +338,7 @@ export default function ImageCanvasPreview({ file }: ImageCanvasPreviewProps) {
           <button
             onClick={handleZoomIn}
             title="Zoom In"
+            disabled={scale >= 4}
             className="p-2 sm:p-1.5 rounded-lg hover:bg-neutral-800 text-neutral-300 transition min-w-[32px] min-h-[32px] flex items-center justify-center cursor-pointer touch-press"
           >
             <ZoomIn className="w-3.5 h-3.5" />

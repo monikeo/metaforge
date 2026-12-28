@@ -97,8 +97,10 @@ export interface MetaFile {
   originalBlob: Blob;
   modifiedBlob: Blob | null;
   thumbnailUrl: string;
-  /** Small preview for lists. Lists use the photo itself when the browser could not make one. */
-  gridUrl?: string;
+  /** Small preview for lists: undefined until a list needs it, null when lists should use the photo itself. */
+  gridUrl?: string | null;
+  /** The browser can read this file but not draw it (TIFF and HEIC in most browsers), so a labelled placeholder is shown. */
+  noPreview?: boolean;
   /** True once the image data lives in memory instead of the file on disk. */
   inMemory?: boolean;
   rawMetadata: {

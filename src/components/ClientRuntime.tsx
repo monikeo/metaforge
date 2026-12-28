@@ -1,9 +1,13 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
+import { syncWorkspaceFromLocation } from '@/components/WorkspaceNavigation';
+import { warmUpEngine } from '@/lib/image-engine';
 import { useMetaForgeStore } from '@/lib/store';
 
 export default function ClientRuntime() {
+  // Pages are prebuilt and always start with the Studio, so a direct link switches to its workspace before anything else runs.
+  useLayoutEffect(syncWorkspaceFromLocation, []);
   useEffect(() => {
     void useMetaForgeStore.persist.rehydrate();
     const handleRejection = (event: PromiseRejectionEvent) => {
@@ -17,7 +21,9 @@ export default function ClientRuntime() {
     };
     window.addEventListener('unhandledrejection', handleRejection);
     window.addEventListener('beforeunload', beforeUnload);
-    return () => { window.removeEventListener('unhandledrejection', handleRejection); window.removeEventListener('beforeunload', beforeUnload); };
+    // Once the page has settled, so the first import does not wait for the worker to load.
+    const warmUp = setTimeout(warmUpEngine, 2500);
+    return () => { clearTimeout(warmUp); window.removeEventListener('unhandledrejection', handleRejection); window.removeEventListener('beforeunload', beforeUnload); };
   }, []);
   return null;
 }

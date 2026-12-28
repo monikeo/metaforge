@@ -12,14 +12,14 @@ export type ImageEdit =
   | { kind: 'write'; metadata: RawMetadata; edits: NativeEdit[] }
   | { kind: 'remove-ai'; level: AiCleanLevel; keepAttribution: boolean };
 export type ImageTask =
-  | { kind: 'scan'; blob: Blob; thumbnail: boolean }
+  | { kind: 'scan'; blob: Blob }
+  | { kind: 'thumbnail'; blob: Blob; portrait: boolean }
   /** `own` copies the source into memory first, so later edits, undo and downloads do not depend on the file on disk. */
   | { kind: 'edit'; blob: Blob; raw: RawMetadata; edit: ImageEdit; own: boolean }
   | { kind: 'clean-zip'; blob: Blob; name: string; options: ZipCleanOptions }
   | { kind: 'zip-images'; blob: Blob; name: string; options: ExtractOptions };
-export interface ScanResult { scan: MetadataScan; thumbnail?: Blob }
 export interface EditResult { blob: Blob; scan: MetadataScan; /** In-memory copy of the source, when `own` was set. */ source?: Blob }
-export type TaskResult<T extends ImageTask> = T extends { kind: 'scan' } ? ScanResult : T extends { kind: 'edit' } ? EditResult
+export type TaskResult<T extends ImageTask> = T extends { kind: 'scan' } ? MetadataScan : T extends { kind: 'thumbnail' } ? Blob | null : T extends { kind: 'edit' } ? EditResult
   : T extends { kind: 'clean-zip' } ? ZipCleanResult : Awaited<ReturnType<typeof extractZipImages>>;
 export interface TaskCallbacks { signal?: AbortSignal; onProgress?: (progress: ZipProgress) => void }
 
@@ -87,33 +87,23 @@ async function applyEdit(blob: Blob, raw: RawMetadata, edit: ImageEdit): Promise
 
 /** Short side of list thumbnails: 48 px on screens with up to three pixels per point. */
 const THUMBNAIL_SIZE = 144;
-/**
- * A small preview for lists. Showing hundreds of full-size photos at 48 px keeps every one of them decoded in memory.
- * Returns nothing when the browser cannot make one in a worker; lists then use the photo itself.
- */
-async function makeThumbnail(blob: Blob): Promise<Blob | undefined> {
-  if (blob.size < 64 * 1024 || typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return undefined;
+/** A small preview for lists, or null when the browser cannot make one in a worker. */
+async function makeThumbnail(blob: Blob, portrait: boolean): Promise<Blob | null> {
+  if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return null;
   try {
-    const bitmap = await createImageBitmap(blob), scale = THUMBNAIL_SIZE / Math.min(bitmap.width, bitmap.height);
-    if (scale >= 1) { bitmap.close(); return undefined; }
-    // Very wide or tall images are cropped to the middle, as the square list preview would crop them anyway.
-    const width = Math.min(THUMBNAIL_SIZE * 2, Math.round(bitmap.width * scale)), height = Math.min(THUMBNAIL_SIZE * 2, Math.round(bitmap.height * scale));
-    const canvas = new OffscreenCanvas(width, height), context = canvas.getContext('2d');
-    if (!context) { bitmap.close(); return undefined; }
-    context.imageSmoothingQuality = 'medium';
-    context.drawImage(bitmap, (bitmap.width - width / scale) / 2, (bitmap.height - height / scale) / 2, width / scale, height / scale, 0, 0, width, height);
+    const bitmap = await createImageBitmap(blob, { ...(portrait ? { resizeWidth: THUMBNAIL_SIZE } : { resizeHeight: THUMBNAIL_SIZE }), resizeQuality: 'medium' });
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
     bitmap.close();
     return await canvas.convertToBlob({ type: 'image/webp', quality: 0.8 });
-  } catch { return undefined; }
+  } catch { return null; }
 }
 
 export async function runImageTask<T extends ImageTask>(task: T, callbacks: TaskCallbacks = {}): Promise<TaskResult<T>> {
   const result = async () => {
     switch (task.kind) {
-      case 'scan': {
-        const scan = await scanImageMetadata(task.blob);
-        return { scan, ...(task.thumbnail ? { thumbnail: await makeThumbnail(task.blob) } : {}) };
-      }
+      case 'scan': return scanImageMetadata(task.blob);
+      case 'thumbnail': return makeThumbnail(task.blob, task.portrait);
       case 'edit': {
         const source = task.own ? new Blob([await task.blob.arrayBuffer()], { type: task.blob.type }) : task.blob;
         return { ...await applyEdit(source, task.raw, task.edit), ...(task.own ? { source } : {}) };

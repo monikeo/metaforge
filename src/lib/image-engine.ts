@@ -18,8 +18,16 @@ const IMAGE_TIMEOUT = 60000;
 const ZIP_TIMEOUT = 120000;
 const TIMEOUT_MESSAGE = 'This file took too long to process and was stopped. It may be damaged.';
 
+/** An idle worker keeps its memory and every image it has seen until it is stopped. Starting one again takes a moment. */
+const IDLE_TIMEOUT = 4000;
+
 const slots: Slot[] = [], waiting: Job[] = [];
-let nextId = 1, workersFail = false;
+let nextId = 1, workersFail = false, idleTimer: ReturnType<typeof setTimeout> | undefined;
+function stopWhenIdle(): void {
+  clearTimeout(idleTimer);
+  if (slots.some((slot) => slot.job)) return;
+  idleTimer = setTimeout(() => { for (const slot of slots.splice(0)) slot.worker.terminate(); }, IDLE_TIMEOUT);
+}
 const supportsWorkers = () => !workersFail && typeof Worker !== 'undefined' && typeof window !== 'undefined';
 /** How many files can be worked on at once. One core stays free for the page. */
 export const engineCapacity = () => supportsWorkers() ? Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
@@ -34,6 +42,7 @@ function release(slot: Slot, terminate = false): void {
   slot.job = null;
   if (terminate) { slot.worker.terminate(); slots.splice(slots.indexOf(slot), 1); }
   dispatch();
+  stopWhenIdle();
 }
 function startTimer(slot: Slot): void {
   const { job } = slot;
@@ -78,7 +87,9 @@ function dispatch(): void {
     if (!supportsWorkers()) { void runHere(waiting.shift()!); continue; }
     const slot = slots.find((item) => !item.job) ?? (slots.length < engineCapacity() ? createSlot() : null);
     if (!slot) { if (supportsWorkers()) return; continue; }
-    const job = waiting.shift()!;
+    // Thumbnails wait until nothing else does, so scrolling never slows an import or a batch job.
+    const [job] = waiting.splice(Math.max(0, waiting.findIndex(({ task }) => task.kind !== 'thumbnail')), 1);
+    clearTimeout(idleTimer);
     slot.job = { ...job, id: nextId++ };
     startTimer(slot);
     slot.worker.postMessage({ id: slot.job.id, task: job.task } satisfies WorkerRequest);
