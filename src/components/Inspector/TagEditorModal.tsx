@@ -5,7 +5,7 @@ import ModalOverlay from '@/components/ModalOverlay';
 import React, { useState, useEffect, useCallback } from 'react';
 import { X, Check, Plus } from 'lucide-react';
 import { editableMetadataValue } from '@/lib/format';
-import { isExifDateTag } from '@/lib/metadata-writer';
+import { isExifDateTag } from '@/lib/metadata-text';
 
 interface TagEditorModalProps {
   isOpen: boolean;

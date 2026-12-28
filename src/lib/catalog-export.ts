@@ -1,6 +1,7 @@
 import type { MetaFile } from './types';
 import { getGpsCoordinates } from './privacy-rules';
-import { formatExifDate } from './metadata-writer';
+import { csvCell as escapeCell } from './csv';
+import { formatExifDate } from './metadata-text';
 
 /** JSON for metadata exports: binary blocks are summarized, BigInts stringified, and cycles cut. */
 export function metadataJson(payload: unknown): string {
@@ -46,13 +47,9 @@ const CSV_COLUMNS: [string, (file: MetaFile) => unknown][] = [
   ['Modified in MetaForge', (file) => file.isDirty ? 'yes' : 'no']
 ];
 function csvCell(value: unknown): string {
-  let text = value === undefined || value === null ? ''
-    : value instanceof Date ? (Number.isNaN(value.getTime()) ? '' : formatExifDate(value))
-    : Array.isArray(value) ? value.map((item) => String(item)).join('; ')
-    : typeof value === 'object' ? JSON.stringify((value as Record<string, unknown>).value ?? value) : String(value);
-  // Spreadsheets execute cells that start with these characters as formulas.
-  if (typeof value !== 'number' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : escapeCell(formatExifDate(value));
+  if (value && typeof value === 'object' && !Array.isArray(value)) return escapeCell(JSON.stringify((value as Record<string, unknown>).value ?? value));
+  return escapeCell(value);
 }
 /** A spreadsheet-ready catalog. The BOM makes Excel read UTF-8 text correctly. */
 export function buildMetadataCsv(files: MetaFile[]): string {

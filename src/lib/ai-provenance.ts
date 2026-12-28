@@ -1,5 +1,7 @@
 import type { AiProvenanceReport, AiSignal, AiSignalKind } from './types';
-import { containerPackets, gifBlocks, imageFormat, isRenderingGifExtension, jpegSegments } from './metadata-writer';
+import { encodeText, indexOfBytes, latin1, utf8 } from './bytes';
+import { isExifSegment, isExtendedXmpSegment, isXmpSegment, JPEG, jpegJumbfBoxes, jpegSegments, jpegTrailer } from './jpeg';
+import { containerPackets, gifBlocks, imageFormat, isPngText, isRenderingGifExtension, isStandardChunk, PNG_XMP_KEY, pngTextKey, withoutSnapshot } from './metadata-writer';
 
 /*
  * Finds the metadata that marks an image as AI-generated or AI-edited.
@@ -13,10 +15,6 @@ import { containerPackets, gifBlocks, imageFormat, isRenderingGifExtension, jpeg
 
 type RawMetadata = Record<string, any>;
 interface FieldMatch { kind: AiSignalKind; label: string; detail: string; triggersLabel: boolean }
-
-const latin1 = new TextDecoder('latin1');
-const utf8 = new TextDecoder();
-const encoder = new TextEncoder();
 
 /** IPTC digital source types that describe generative or algorithmic content. Other values (digitalCapture...) are left alone. */
 const AI_SOURCE_TYPES: Record<string, string> = {
@@ -66,8 +64,16 @@ const AI_PHRASE = /\b(?:ai[\s-]?generated|ai[\s-](?:art|artwork|image|images|pho
 const GENERATED_VERB = /\b(?:generated|created|made|rendered|imagined|edited|upscaled) (?:by|with|using|via|in|on)\b/i;
 const AI_KEYWORD = /^(?:ai|a\.i\.|genai|gen ai|aiart|ai ?art(?:work)?|ai[\s-]?generated(?:[\s-](?:image|art|photo))?|ai[\s-]?(?:image|photo|picture)|generative[\s-]?(?:ai|art)|made ?with ?ai|artificial intelligence|synthetic(?: media| image)?|txt2img|img2img|text[\s-]?to[\s-]?image)$/i;
 
+/** "Steps: 20, Sampler: Euler": looks back from each "Sampler:", so long texts without one cost nothing. */
+function hasSamplerSettings(text: string): boolean {
+  for (const match of text.matchAll(/\bsampler: /gi)) {
+    const line = text.slice(Math.max(0, match.index - 320), match.index);
+    if (/\bSteps: ?\d+,/i.test(line.slice(line.lastIndexOf('\n') + 1))) return true;
+  }
+  return false;
+}
 function hasPromptSignature(text: string): boolean {
-  return /\bSteps: ?\d+,[^\n]{0,300}\bSampler: /i.test(text)
+  return hasSamplerSettings(text)
     || /\bNegative prompt: /i.test(text)
     || /--(?:ar \d+:\d+|v \d|niji\b|stylize \d|sref |cref |chaos \d)/i.test(text)
     || /\bJob ID: ?[0-9a-f]{8}-/i.test(text)
@@ -95,6 +101,8 @@ function fieldText(value: unknown): string {
 const sourceTypeOf = (text: string) => (text.match(/digitalsourcetype\/([a-z]+)/i)?.[1] ?? text.trim()).toLowerCase();
 
 const PROMPT_KEYS = new Set(['parameters', 'prompt', 'workflow', 'negativeprompt', 'invokeaimetadata', 'invokeaigraph', 'sdmetadata', 'dream', 'fooocusscheme', 'generationdata', 'aiprompt', 'sdprompt']);
+/** Field names that only AI tools use, so they count even when their value cannot be read. */
+export const isPromptKey = (key: string) => PROMPT_KEYS.has(normalizeKey(key));
 const IPTC_AI_KEYS: Record<string, string> = {
   aisystemused: 'IPTC “AI system used”',
   aisystemversionused: 'IPTC “AI system version”',
@@ -118,7 +126,7 @@ export function classifyAiField(key: string, value: unknown): FieldMatch | null 
   }
   if (IPTC_AI_KEYS[name]) return { kind: name === 'aipromptinformation' ? 'PROMPT' : 'AI_FIELD', label: IPTC_AI_KEYS[name], detail: `${IPTC_AI_KEYS[name].replace(/^IPTC “|”$/g, '')}: ${preview(text)}`, triggersLabel: true };
   if (name === 'aigc') return { kind: 'AI_FIELD', label: 'AIGC label (GB 45438)', detail: preview(text), triggersLabel: true };
-  if (PROMPT_KEYS.has(name)) return { kind: 'PROMPT', label: 'Generation prompt or workflow', detail: preview(text), triggersLabel: false };
+  if (isPromptKey(name)) return { kind: 'PROMPT', label: 'Generation prompt or workflow', detail: preview(text), triggersLabel: false };
   // dcterms:provenance only points at the manifest; it is removed together with the manifest it points to.
   if (name === 'provenance') return null;
   if (HISTORY_KEYS.has(name)) {
@@ -161,24 +169,14 @@ export function findAiFields(raw: RawMetadata): AiFieldHit[] {
 
 // ---------------------------------------------------------------- Container-level signals (C2PA and packets exifr does not parse)
 
-const bytesOf = (value: string) => encoder.encode(value);
-export function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from = 0): number {
-  if (!needle.length) return -1;
-  for (let index = haystack.indexOf(needle[0], from); index >= 0 && index <= haystack.length - needle.length; index = haystack.indexOf(needle[0], index + 1)) {
-    let matched = true;
-    for (let offset = 1; offset < needle.length; offset++) if (haystack[index + offset] !== needle[offset]) { matched = false; break; }
-    if (matched) return index;
-  }
-  return -1;
-}
 // A C2PA manifest store is a JUMBF box whose description has the "c2pa" type UUID and label.
-const C2PA_NEEDLES = [bytesOf('jumdc2pa'), bytesOf('c2pa\0'), new Uint8Array([0x63, 0x32, 0x70, 0x61, 0x00, 0x11, 0x00, 0x10])];
+const C2PA_NEEDLES = [encodeText('jumdc2pa'), encodeText('c2pa\0'), new Uint8Array([0x63, 0x32, 0x70, 0x61, 0x00, 0x11, 0x00, 0x10])];
 export const hasC2paManifest = (data: Uint8Array) => C2PA_NEEDLES.some((needle) => indexOfBytes(data, needle) >= 0);
-const LABEL_NEEDLES = ['TrainedAlgorithmicMedia', 'trainedAlgorithmicMedia', 'algorithmicMedia', 'AlgorithmicMedia', 'compositeSynthetic', 'algorithmicallyEnhanced', 'AISystemUsed', 'AIPromptInformation', 'TC260'].map(bytesOf);
+const LABEL_NEEDLES = ['TrainedAlgorithmicMedia', 'trainedAlgorithmicMedia', 'algorithmicMedia', 'AlgorithmicMedia', 'compositeSynthetic', 'algorithmicallyEnhanced', 'AISystemUsed', 'AIPromptInformation', 'TC260'].map(encodeText);
 
 /** Reads the CBOR text value that follows a CBOR text key, as written in C2PA claims. */
 function cborTextAfter(data: Uint8Array, key: string, from = 0): { value: string; end: number } | undefined {
-  const name = bytesOf(key), header = name.length < 24 ? [0x60 + name.length] : [0x78, name.length];
+  const name = encodeText(key), header = name.length < 24 ? [0x60 + name.length] : [0x78, name.length];
   const at = indexOfBytes(data, new Uint8Array([...header, ...name]), from);
   if (at < 0) return undefined;
   let cursor = at + header.length + name.length, length: number;
@@ -187,7 +185,7 @@ function cborTextAfter(data: Uint8Array, key: string, from = 0): { value: string
   else if (lead === 0x78) { length = data[cursor + 1]; cursor += 2; }
   else if (lead === 0x79) { length = (data[cursor + 1] << 8) | data[cursor + 2]; cursor += 3; }
   else return { value: '', end: cursor };
-  return { value: utf8.decode(data.subarray(cursor, Math.min(data.length, cursor + length))), end: cursor + length };
+  return { value: utf8(data.subarray(cursor, Math.min(data.length, cursor + length))), end: cursor + length };
 }
 /**
  * Reads the claim generator and source type of a C2PA manifest store. Cameras sign ordinary photos with C2PA too
@@ -196,11 +194,11 @@ function cborTextAfter(data: Uint8Array, key: string, from = 0): { value: string
  */
 function describeC2pa(data: Uint8Array): { generator?: string; sourceType?: string; declaresAi: boolean } {
   let generator = cborTextAfter(data, 'claim_generator')?.value;
-  const info = indexOfBytes(data, bytesOf('claim_generator_info'));
+  const info = indexOfBytes(data, encodeText('claim_generator_info'));
   if (info >= 0) generator = cborTextAfter(data, 'name', info)?.value || generator;
   // "Adobe_Firefly/0.1 c2pa-rs/0.25" → "Adobe Firefly"
   generator = generator?.split(/[/ ]/)[0].replace(/_/g, ' ').trim() || undefined;
-  const text = latin1.decode(data);
+  const text = latin1(data);
   const types = [...text.matchAll(/digitalsourcetype\/([a-z]+)/gi)].map((match) => match[1]);
   const sourceType = types.find((type) => AI_SOURCE_TYPES[type.toLowerCase()]) ?? types[0];
   const declaresAi = Boolean((sourceType && AI_SOURCE_TYPES[sourceType.toLowerCase()]) || (generator && generatorIn(generator, true)) || generatorIn(text));
@@ -210,62 +208,28 @@ export const c2paDeclaresAi = (data: Uint8Array) => describeC2pa(data).declaresA
 
 /** c2pa: a chunk that only ever holds C2PA. jumbf: a JUMBF box that may or may not be C2PA. opaque: binary, searched for markers. */
 export type RegionKind = 'c2pa' | 'jumbf' | 'xmp' | 'text' | 'opaque';
-interface Region { location: string; data: Uint8Array; kind: RegionKind }
-const KNOWN_PNG = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'bKGD', 'hIST', 'pHYs', 'sPLT', 'tIME', 'acTL', 'fcTL', 'fdAT', 'cICP', 'mDCV', 'cLLI', 'eXIf', 'tEXt', 'zTXt', 'iTXt']);
-const KNOWN_WEBP = new Set(['VP8X', 'VP8 ', 'VP8L', 'ALPH', 'ANIM', 'ANMF', 'ICCP', 'EXIF']);
-/** Chunks defined by the PNG and WebP specifications. Anything else is checked for embedded provenance. */
-export const isStandardChunk = (format: string, type: string) => (format === 'image/png' ? KNOWN_PNG : KNOWN_WEBP).has(type);
-const isJumbfSegment = (data: Uint8Array) => data[0] === 0x4a && data[1] === 0x50;
-/** APP11 JUMBF packets: "JP", box instance (2 bytes), sequence (4 bytes), then the box. Packets after the first repeat the box header. */
-export function jpegJumbfGroups(bytes: Uint8Array): Map<number, Uint8Array[]> {
-  const groups = new Map<number, Uint8Array[]>();
-  for (const { marker, data } of jpegSegments(bytes)) {
-    if (marker !== 235 || !isJumbfSegment(data) || data.length < 16) continue;
-    const instance = (data[2] << 8) | data[3], sequence = new DataView(data.buffer, data.byteOffset + 4, 4).getUint32(0);
-    const headerSize = sequence > 1 ? (new DataView(data.buffer, data.byteOffset + 8, 4).getUint32(0) === 1 ? 16 : 8) : 0;
-    groups.set(instance, [...(groups.get(instance) ?? []), data.subarray(8 + headerSize)]);
-  }
-  return groups;
-}
-export const jumbfInstance = (data: Uint8Array) => isJumbfSegment(data) ? (data[2] << 8) | data[3] : -1;
-const joinParts = (parts: Uint8Array[]) => { const out = new Uint8Array(parts.reduce((size, part) => size + part.length, 0)); let offset = 0; for (const part of parts) { out.set(part, offset); offset += part.length; } return out; };
+/** A block of the file that is searched for markers. The reader adds blocks it had to unpack first. */
+export interface Region { location: string; data: Uint8Array; kind: RegionKind }
 /**
  * JUMBF box instances in a JPEG that hold a C2PA manifest store (only those that declare AI when `aiOnly` is set).
  * Other JUMBF boxes (JPEG XT, JPEG 360) are not provenance.
  */
 export function c2paJumbfInstances(bytes: Uint8Array, aiOnly = false): Set<number> {
-  return new Set([...jpegJumbfGroups(bytes)].filter(([, parts]) => {
-    const data = joinParts(parts);
-    return hasC2paManifest(data) && (!aiOnly || c2paDeclaresAi(data));
-  }).map(([instance]) => instance));
-}
-
-function jpegTrailer(bytes: Uint8Array): Uint8Array {
-  let scan = -1;
-  for (let offset = 2; offset + 3 < bytes.length && bytes[offset] === 255;) {
-    let cursor = offset + 1;
-    while (bytes[cursor] === 255) cursor++;
-    const marker = bytes[cursor++];
-    if (marker === 218) { scan = cursor; break; }
-    if (marker === 217) return new Uint8Array(0);
-    offset = cursor + ((bytes[cursor] << 8) | bytes[cursor + 1]);
-  }
-  if (scan < 0) return new Uint8Array(0);
-  for (let index = scan; index + 1 < bytes.length; index++) if (bytes[index] === 255 && bytes[index + 1] === 217) return bytes.subarray(index + 2);
-  return new Uint8Array(0);
+  return new Set([...jpegJumbfBoxes(bytes)].filter(([, data]) => hasC2paManifest(data) && (!aiOnly || c2paDeclaresAi(data))).map(([instance]) => instance));
 }
 
 function metadataRegions(bytes: Uint8Array, format: string): Region[] {
   const regions: Region[] = [];
   if (format === 'image/jpeg') {
-    for (const [instance, parts] of jpegJumbfGroups(bytes)) regions.push({ location: `JPEG APP11 JUMBF box ${instance}`, data: joinParts(parts), kind: 'jumbf' });
-    for (const { marker, data } of jpegSegments(bytes)) {
-      const head = latin1.decode(data.subarray(0, 40));
-      if (marker === 225 && head.startsWith('http://ns.adobe.com/xap/1.0/')) regions.push({ location: 'JPEG XMP packet', data, kind: 'xmp' });
-      else if (marker === 225 && head.startsWith('http://ns.adobe.com/xmp/extension/')) regions.push({ location: 'JPEG extended XMP', data, kind: 'xmp' });
-      else if (marker === 237) regions.push({ location: 'JPEG IPTC/Photoshop block', data, kind: 'xmp' });
-      else if (marker === 254) regions.push({ location: 'JPEG comment', data, kind: 'text' });
-      else if (marker >= 227 && marker <= 239 && marker !== 235 && marker !== 238) regions.push({ location: `JPEG APP${marker - 224} segment`, data, kind: 'text' });
+    for (const [instance, data] of jpegJumbfBoxes(bytes)) regions.push({ location: `JPEG APP11 JUMBF box ${instance}`, data, kind: 'jumbf' });
+    for (const segment of jpegSegments(bytes)) {
+      const { marker, data } = segment;
+      if (isXmpSegment(segment)) regions.push({ location: 'JPEG XMP packet', data, kind: 'xmp' });
+      else if (isExtendedXmpSegment(segment)) regions.push({ location: 'JPEG extended XMP', data, kind: 'xmp' });
+      else if (marker === JPEG.APP13) regions.push({ location: 'JPEG IPTC/Photoshop block', data, kind: 'xmp' });
+      else if (marker === JPEG.COM) regions.push({ location: 'JPEG comment', data, kind: 'text' });
+      else if (marker >= 0xe3 && marker <= 0xef && marker !== JPEG.APP11 && marker !== JPEG.APP14) regions.push({ location: `JPEG APP${marker - 224} segment`, data, kind: 'text' });
+      else if (isExifSegment(segment) && segment.afterScan) regions.push({ location: 'JPEG EXIF after the image data', data, kind: 'text' });
     }
     const trailer = jpegTrailer(bytes);
     if (trailer.length) regions.push({ location: 'Data after the image end', data: trailer, kind: 'opaque' });
@@ -274,8 +238,8 @@ function metadataRegions(bytes: Uint8Array, format: string): Region[] {
     for (const { type, data } of containerPackets(bytes)) {
       if (type === 'caBX' || type === 'C2PA') regions.push({ location: `${container} ${type} chunk`, data, kind: 'c2pa' });
       else if (type === 'XMP ') regions.push({ location: 'WebP XMP chunk', data, kind: 'xmp' });
-      else if (type === 'iTXt' && latin1.decode(data.subarray(0, 18)) === 'XML:com.adobe.xmp\0') regions.push({ location: 'PNG XMP chunk', data, kind: 'xmp' });
-      else if (!(format === 'image/png' ? KNOWN_PNG : KNOWN_WEBP).has(type)) regions.push({ location: `${container} ${type.trim()} chunk`, data, kind: 'opaque' });
+      else if (isPngText(type) && pngTextKey(data) === PNG_XMP_KEY) regions.push({ location: 'PNG XMP chunk', data, kind: 'xmp' });
+      else if (!isStandardChunk(format, type)) regions.push({ location: `${container} ${type.trim()} chunk`, data, kind: 'opaque' });
     }
   } else if (format === 'image/gif') {
     try {
@@ -314,7 +278,7 @@ function regionSignals(region: Region): Omit<AiSignal, 'locations'>[] {
     return signals;
   }
   // MetaForge's own snapshot repeats parsed fields; those are checked through the parsed metadata instead.
-  const text = (region.kind === 'xmp' ? utf8 : latin1).decode(region.data).replace(/<mf:Metadata>[\s\S]*?<\/mf:Metadata>/, '');
+  const text = withoutSnapshot((region.kind === 'xmp' ? utf8 : latin1)(region.data));
   const type = text.match(/digitalsourcetype\/(trainedAlgorithmicMedia|compositeWithTrainedAlgorithmicMedia|algorithmicMedia|compositeSynthetic|algorithmicallyEnhanced)\b/i)?.[1];
   if (type) signals.push({ id: 'source-type', kind: 'SOURCE_TYPE', label: 'IPTC digital source type', detail: `${AI_SOURCE_TYPES[type.toLowerCase()]} (${type})`, triggersLabel: true });
   const fields = [...new Set(text.match(/\bAI(?:SystemUsed|SystemVersionUsed|PromptInformation|PromptWriterName)\b/g) ?? [])];
@@ -334,7 +298,7 @@ const KIND_ORDER: AiSignalKind[] = ['C2PA', 'SOURCE_TYPE', 'AI_FIELD', 'PROMPT',
 const CANONICAL_IDS: Partial<Record<AiSignalKind, string>> = { SOURCE_TYPE: 'source-type' };
 
 /** Scans the file bytes and the parsed metadata. Runs on import and again after cleaning to verify the result. */
-export function scanAiProvenance(bytes: Uint8Array, raw: RawMetadata): AiProvenanceReport {
+export function scanAiProvenance(bytes: Uint8Array, raw: RawMetadata, unpacked: Region[] = []): AiProvenanceReport {
   const signals = new Map<string, AiSignal>();
   const add = (signal: Omit<AiSignal, 'locations'>, location: string) => {
     const existing = signals.get(signal.id);
@@ -344,7 +308,7 @@ export function scanAiProvenance(bytes: Uint8Array, raw: RawMetadata): AiProvena
   let format = '';
   try { format = imageFormat(bytes); } catch { /* Unsupported input has no container to inspect. */ }
   if (format) {
-    try { for (const region of metadataRegions(bytes, format)) for (const signal of regionSignals(region)) add(signal, region.location); }
+    try { for (const region of [...metadataRegions(bytes, format), ...unpacked]) for (const signal of regionSignals(region)) add(signal, region.location); }
     catch { /* A damaged container still gets the parsed-metadata checks below. */ }
   }
   const parsedDetail = new Set<string>();

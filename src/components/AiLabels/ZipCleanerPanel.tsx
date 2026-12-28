@@ -3,7 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { useMetaForge, type ZipResultItem } from '@/lib/store';
 import { filesFromDataTransfer, importImageFiles } from '@/lib/import-files';
-import { isZipFile, summarizeZipReport, ZIP_LIMITS, ZIP_OUTCOME_LABELS, type ZipEntryResult, type ZipOutcome } from '@/lib/zip-cleaner';
+import { isZipFile, summarizeZipReport, ZIP_LIMITS, ZIP_OUTCOME_LABELS, type ZipEntryResult, type ZipOutcome } from '@/lib/zip-report';
 import { formatBytes } from '@/lib/format';
 import type { AiCleanLevel } from '@/lib/types';
 import { FileArchive, Download, FileSpreadsheet, ChevronDown, X, Square, AlertTriangle } from 'lucide-react';

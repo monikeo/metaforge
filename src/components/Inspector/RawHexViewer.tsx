@@ -2,16 +2,28 @@
 
 import { copyText } from '@/lib/clipboard';
 
-import React, { useState } from 'react';
+import { generateHexSample } from '@/lib/hex';
+
+import React, { useEffect, useState } from 'react';
 import { Copy, Check, Binary, Search } from 'lucide-react';
 
 interface RawHexViewerProps {
-  hexData?: string;
+  blob: Blob;
   fileName?: string;
   fileSize?: number;
 }
 
-export default function RawHexViewer({ hexData, fileName, fileSize }: RawHexViewerProps) {
+export default function RawHexViewer({ blob, fileName, fileSize }: RawHexViewerProps) {
+  const [hexData, setHexData] = useState('');
+  const [failed, setFailed] = useState(false);
+  // Read when it is shown, instead of keeping a dump of every image in memory.
+  useEffect(() => {
+    let current = true;
+    generateHexSample(blob)
+      .then((dump) => { if (current) { setHexData(dump); setFailed(false); } })
+      .catch(() => { if (current) { setHexData(''); setFailed(true); } });
+    return () => { current = false; };
+  }, [blob]);
   const [copied, setCopied] = useState(false);
   const [filter, setFilter] = useState('');
 
@@ -80,7 +92,7 @@ export default function RawHexViewer({ hexData, fileName, fileSize }: RawHexView
             </div>
           ))
         ) : (
-          <div className="text-neutral-600 italic py-2">No matching hex patterns found.</div>
+          <div className="text-neutral-500 italic py-2">{failed ? 'The file could not be read. It may have been changed or moved on disk.' : hexData ? 'No matching hex patterns found.' : 'Reading the file…'}</div>
         )}
       </div>
 

@@ -3,7 +3,6 @@
 import React, { useRef, useState } from 'react';
 import { useMetaForge } from '@/lib/store';
 import { UploadCloud, ShieldCheck, Sparkles, MapPin } from 'lucide-react';
-import { createSampleExifImage, createSampleAiPng } from '@/lib/sample-data';
 import { filesFromDataTransfer, importImageFiles } from '@/lib/import-files';
 
 export default function Dropzone() {
@@ -33,6 +32,7 @@ export default function Dropzone() {
 
   const handleLoadSampleGps = async () => {
     try {
+      const { createSampleExifImage } = await import('@/lib/sample-data');
       const sample = await createSampleExifImage({
         title: 'Shibuya Crossing Night Street Photography',
         cameraMake: 'Sony',
@@ -51,6 +51,7 @@ export default function Dropzone() {
 
   const handleLoadSampleAi = async () => {
     try {
+      const { createSampleAiPng } = await import('@/lib/sample-data');
       const sample = await createSampleAiPng();
       await addFiles([sample]);
     } catch (error) { addToast({ type: 'error', title: 'Sample Could Not Load', description: error instanceof Error ? error.message : 'Try loading an image from your device.' }); }

@@ -26,7 +26,7 @@ import AiLabelRemoverView from '@/components/AiLabels/AiLabelRemoverView';
 import { useMetaForge } from '@/lib/store';
 import { useLayoutMode } from '@/lib/use-layout-mode';
 import { filesFromDataTransfer, importImageFiles, isImageFile, namePastedImages } from '@/lib/import-files';
-import { firstText } from '@/lib/metadata-writer';
+import { firstText } from '@/lib/metadata-text';
 import BrandMark from '@/components/BrandMark';
 import {
   FileText,
@@ -625,7 +625,7 @@ export default function MetaForgeStudio() {
                         {tabletInspectorTab === 'hex' && (
                           <ErrorBoundary fallbackTitle="Raw Hex Stream">
                             <RawHexViewer
-                              hexData={activeFile.rawHexSample}
+                              blob={activeFile.modifiedBlob ?? activeFile.originalBlob}
                               fileName={activeFile.name}
                               fileSize={activeFile.size}
                             />
@@ -781,7 +781,7 @@ export default function MetaForgeStudio() {
                               {activeTab === 'hex' && (
                                 <ErrorBoundary fallbackTitle="Raw Hex Stream">
                                   <RawHexViewer
-                                    hexData={activeFile.rawHexSample}
+                                    blob={activeFile.modifiedBlob ?? activeFile.originalBlob}
                                     fileName={activeFile.name}
                                     fileSize={activeFile.size}
                                   />

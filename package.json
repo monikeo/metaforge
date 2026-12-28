@@ -10,7 +10,7 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "oxlint . --deny-warnings",
-    "test": "node tests/regression.cjs",
+    "test": "node tests/regression.cjs && node tests/hardening.cjs",
     "typecheck": "tsc --noEmit",
     "test:browser": "node tests/interactions.cjs && node tests/browser-audit.cjs",
     "test:lint": "node tests/lint-check.cjs",

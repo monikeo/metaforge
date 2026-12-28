@@ -11,15 +11,17 @@ import {
   MetadataHistoryItem,
   AiCleanLevel
 } from './types';
-import { parseDeepMetadata, seoFromRaw } from './metadata-reader';
-import { stripGpsFromBlob, stripAllMetadataFromBlob, writeMetadataToBlob, rewriteNativeExif, isExifDateTag, normalizeExifDate, SUPPORTED_FORMATS_LABEL, type NativeEdit } from './metadata-writer';
-import { cleaningProblem, clearNativeLocation, removeAiMetadataFromBlob, withoutLocation } from './metadata-cleaner';
-import { cleanZipArchive, DEFAULT_ZIP_BEHAVIOUR, extractZipImages, summarizeZipReport, zipReportCsv, ZipCancelledError, type ZipBehaviour, type ZipCleanReport } from './zip-cleaner';
+import { engineCapacity, runTask } from './image-engine';
+import type { ImageEdit } from './image-tasks';
+import { buildMetaFile, checkImageSize } from './meta-file';
+import { isExifDateTag, normalizeExifDate, seoFromRaw, SUPPORTED_FORMATS_LABEL } from './metadata-text';
+import type { NativeEdit } from './metadata-writer';
+import { ZipWriter } from './zip-archive';
+import { DEFAULT_ZIP_BEHAVIOUR, summarizeZipReport, zipReportCsv, ZipCancelledError, type ZipBehaviour, type ZipCleanReport } from './zip-report';
 import { analyzePrivacyRisks } from './privacy-rules';
 import { workspaceHref, workspaceView } from './navigation';
 import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel } from './ai-models';
 import { buildMetadataCsv, metadataJson } from './catalog-export';
-import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 
 const DEFAULT_PRESETS: MetadataPreset[] = [
@@ -79,7 +81,8 @@ const DEFAULT_PRESETS: MetadataPreset[] = [
 ];
 export const BUILT_IN_PRESET_IDS = DEFAULT_PRESETS.map((preset) => preset.id);
 const AI_CLEAN_LEVELS: AiCleanLevel[] = ['ai', 'private', 'all'];
-export interface ZipResultItem { id: string; createdAt: number; name: string; blob: Blob; report: ZipCleanReport }
+/** `source` is the archive on disk: unchanged files in the cleaned copy are read from it while downloading. */
+export interface ZipResultItem { id: string; createdAt: number; name: string; blob: Blob; report: ZipCleanReport; source: Blob }
 /** Cleaned archives stay in memory for downloading again; older ones are released. */
 const ZIP_RESULTS_KEPT = 3;
 /** Import limits, shown in the sidebar and enforced when adding files. */
@@ -129,6 +132,8 @@ export interface MetaForgeState {
   geminiApiKey: string;
   selectedModel: string;
   isProcessing: boolean;
+  /** True while files are being imported, which can be cancelled like a batch job. */
+  isImporting: boolean;
   processingMessage: string;
   activeTab: 'inspector' | 'privacy' | 'seo' | 'hex' | 'workflow';
   isAiSettingsOpen: boolean;
@@ -181,7 +186,7 @@ export interface MetaForgeState {
   cleanZipArchives: (archives: File[]) => Promise<boolean>;
   /** The latest cleaned archives (newest first), kept for this session so they can be downloaded again. */
   zipResults: ZipResultItem[];
-  downloadZipResult: (id: string) => void;
+  downloadZipResult: (id: string) => Promise<void>;
   downloadZipReport: (id: string) => void;
   removeZipResult: (id: string) => void;
   /** Adds the images inside archives to the queue. */
@@ -200,7 +205,7 @@ export interface MetaForgeState {
   renameFile: (fileId: string, newName: string) => void;
 
   // Export
-  exportSingle: (fileId: string) => void;
+  exportSingle: (fileId: string) => Promise<void>;
   exportAllZip: (fileIds?: string[]) => Promise<boolean>;
   exportMetadataJson: (fileId: string) => void;
   exportAllMetadataJson: () => void;
@@ -212,11 +217,12 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 const clone = <T,>(value: T): T => structuredClone(value);
 const blobOf = (file: MetaFile) => file.modifiedBlob || file.originalBlob;
 const extension: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/avif': 'avif', 'image/heic': 'heic', 'image/tiff': 'tiff', 'image/gif': 'gif' };
+const IMAGE_EXTENSION = /\.(?:jpe?g|jpe|jfif|pjpeg|png|apng|webp|avif|tiff?|heic|heif|gif)$/i;
 export function safeFilename(name: string, type: string): string {
-  const cleaned = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/g, '').trim().slice(0, 180) || 'image';
-  const ext = extension[type] || 'bin';
-  const base = cleaned.replace(/\.[^.]+$/, '') || 'image';
-  return `${/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base) ? `image-${base}` : base}.${ext}`;
+  // Direction marks are invisible and can make "gpj.exe" look like "exe.jpg".
+  const visible = name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').trim();
+  const base = visible.replace(IMAGE_EXTENSION, '').slice(0, 180).replace(/[. ]+$/g, '').trim() || 'image';
+  return `${/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(base) ? `image-${base}` : base}.${extension[type] || 'bin'}`;
 }
 const TEMPLATE_TOKENS = ['title', 'artist', 'date', 'counter'] as const;
 export function renameFromTemplate(file: Pick<MetaFile, 'name' | 'type' | 'seoData' | 'rawMetadata'>, template: string, index: number): string {
@@ -240,19 +246,29 @@ export function validatePreset(value: unknown): Omit<MetadataPreset, 'id'> {
   for (const key of ['artist', 'copyright', 'credit', 'headline', 'caption'] as const) {
     if (p.tags?.[key] !== undefined) {
       if (typeof p.tags[key] !== 'string' || p.tags[key].length > 4000) throw new Error(`Invalid preset ${key}.`);
-      tags[key] = p.tags[key];
+      // A blank field means "leave this tag alone", as the preset card shows it.
+      if (p.tags[key].trim()) tags[key] = p.tags[key];
     }
   }
   if (p.tags?.keywords !== undefined) {
     if (!Array.isArray(p.tags.keywords) || p.tags.keywords.length > 100 || p.tags.keywords.some((k: unknown) => typeof k !== 'string' || k.length > 200)) throw new Error('Preset keywords must be an array of up to 100 strings.');
-    tags.keywords = [...new Set<string>(p.tags.keywords.map((k: string) => k.trim()).filter(Boolean))];
+    const keywords = [...new Set<string>(p.tags.keywords.map((k: string) => k.trim()).filter(Boolean))];
+    if (keywords.length) tags.keywords = keywords;
   }
   if (p.filenameTemplate !== undefined && (typeof p.filenameTemplate !== 'string' || p.filenameTemplate.length > 180 || /\{(?!title\}|artist\}|date\}|counter\})[^}]*\}/.test(p.filenameTemplate))) throw new Error('Invalid filename template. Use {title}, {artist}, {date}, or {counter}.');
   return { name: p.name.trim(), category: p.category, description: typeof p.description === 'string' ? p.description.slice(0, 1000) : '', tags, stripGps: p.stripGps, stripSerials: p.stripSerials, filenameTemplate: p.filenameTemplate };
 }
-function snapshot(file: MetaFile, action: string, actor: MetadataHistoryItem['actor'] = 'User'): MetadataHistoryItem {
-  return { id: uid(), timestamp: Date.now(), actor, action, diffSummary: action, previousRaw: clone(file.rawMetadata), previousBlob: blobOf(file), previousSeo: clone(file.seoData), previousName: file.name };
+/** Metadata objects are replaced on every edit and never changed in place, so snapshots can share them. */
+function snapshot(file: MetaFile, action: string, actor: MetadataHistoryItem['actor'] = 'User', source = file.originalBlob): MetadataHistoryItem {
+  return { id: uid(), timestamp: Date.now(), actor, action, diffSummary: action, previousRaw: file.rawMetadata, previousBlob: file.modifiedBlob ?? source, previousSeo: clone(file.seoData), previousName: file.name };
 }
+const releaseUrls = (file: MetaFile, kept?: MetaFile) => {
+  if (file.thumbnailUrl !== kept?.thumbnailUrl) URL.revokeObjectURL(file.thumbnailUrl);
+  if (file.gridUrl && file.gridUrl !== kept?.gridUrl) URL.revokeObjectURL(file.gridUrl);
+};
+/** Browsers refuse to read a file that changed on disk after it was chosen. A download would then fail without a message. */
+const isReadable = async (blob: Blob) => { try { await blob.slice(0, 1).arrayBuffer(); return true; } catch { return false; } };
+const SOURCE_CHANGED = 'The original file was changed, moved, or deleted after it was added. Add it again.';
 
 type RawMetadata = MetaFile['rawMetadata'];
 /** Equivalent fields across EXIF, IPTC and Dublin Core. Writing one keeps the others consistent. */
@@ -304,6 +320,7 @@ let operationQueue: Promise<unknown> = Promise.resolve();
 let importGeneration = 0;
 let activeBatch: { controller: AbortController; type: BatchJob['type'] } | null = null;
 let cancelRequested = false;
+let activeImport: { cancelled: boolean } | null = null;
 
 export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => {
   const notify = (title: string, error: unknown) => get().addToast({ type: 'error', title, description: errorMessage(error) });
@@ -319,26 +336,31 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
   };
   const commit = (before: MetaFile, after: MetaFile, action: string, actor: MetadataHistoryItem['actor'] = 'User') => {
     const current = get().files.find((f) => f.id === before.id);
-    if (!current) { if (after.thumbnailUrl !== before.thumbnailUrl) URL.revokeObjectURL(after.thumbnailUrl); return false; }
-    if (current.thumbnailUrl !== after.thumbnailUrl) URL.revokeObjectURL(current.thumbnailUrl);
+    if (!current) { releaseUrls(after); return false; }
+    releaseUrls(current, after);
     set((state) => ({ files: state.files.map((file) => {
       if (file.id !== before.id) return file;
       const draftChanges = Object.fromEntries(Object.entries(file.seoData || {}).filter(([key, value]) =>
         JSON.stringify(value) !== JSON.stringify(before.seoData?.[key as keyof SeoMetadata])
       ));
       return {
-        ...after, id: before.id, originalBlob: before.originalBlob, isDirty: true,
+        ...after, id: before.id, isDirty: true,
         name: file.name !== before.name ? safeFilename(file.name, after.type) : after.name,
         seoData: { ...after.seoData, ...draftChanges },
-        history: [snapshot(file, action, actor), ...file.history].slice(0, 50)
+        history: [snapshot(file, action, actor, after.originalBlob), ...file.history].slice(0, 50)
       };
     }) }));
     return true;
   };
-  const fromBlob = async (file: MetaFile, blob: Blob): Promise<MetaFile> => {
-    const name = safeFilename(file.name, blob.type);
-    const parsed = await parseDeepMetadata(new File([blob], name, { type: blob.type, lastModified: file.lastModified }));
-    return { ...file, ...parsed, id: file.id, originalBlob: file.originalBlob, modifiedBlob: blob, history: file.history };
+  /**
+   * Applies one change and returns the image as it will be downloaded, read again from the written bytes.
+   * The first edit copies the source into memory. Later edits and the undo history then share its image data, and nothing
+   * depends on the file on disk, which people often overwrite with the cleaned download.
+   */
+  const edit = async (file: MetaFile, change: ImageEdit): Promise<MetaFile> => {
+    const { blob, scan, source } = await runTask({ kind: 'edit', blob: blobOf(file), raw: file.rawMetadata, edit: change, own: !file.inMemory });
+    const parsed = await buildMetaFile(new File([blob], safeFilename(file.name, blob.type), { type: blob.type, lastModified: file.lastModified }), scan);
+    return { ...file, ...parsed, id: file.id, originalBlob: source ?? file.originalBlob, inMemory: true, modifiedBlob: blob, gridUrl: blob.type === file.type ? file.gridUrl : undefined, history: file.history };
   };
   const mutate = (id: string, action: string, transform: (file: MetaFile) => Promise<MetaFile>) => run(action, async () => {
     const file = get().files.find((f) => f.id === id);
@@ -387,63 +409,11 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     else get().addToast({ type: job.failed ? 'warning' : 'success', title: job.failed ? `${name}: ${job.failed} failed` : name, description: `${job.completed}/${job.total} images processed.${stopped ? ` Stopped: ${stopped}` : job.errors[0] ? ` ${job.errors[0]}` : ''}` });
     return job.status === 'COMPLETED';
   });
-  const social = async (file: MetaFile) => {
-    const cleaned = await fromBlob(file, await stripAllMetadataFromBlob(blobOf(file)));
-    const artist = file.rawMetadata.exif?.Artist || file.rawMetadata.iptc?.Byline;
-    const copyright = file.rawMetadata.exif?.Copyright || file.rawMetadata.iptc?.CopyrightNotice;
-    if (!artist && !copyright) return cleaned;
-    try {
-      const raw = { ...cleaned.rawMetadata, exif: { ...(artist ? { Artist: artist } : {}), ...(copyright ? { Copyright: copyright } : {}) } };
-      return await fromBlob(file, await writeMetadataToBlob(blobOf(cleaned), raw));
-    } finally { URL.revokeObjectURL(cleaned.thumbnailUrl); }
-  };
-  const removeGps = async (file: MetaFile) => {
-    // Remove only the location: native GPS (with the MakerNotes and thumbnail that can repeat it) and location fields in
-    // XMP and IPTC. Titles, captions, keywords, and copyright stay.
-    try {
-      // Secondary JPEG images (camera previews, gain maps) can hold their own GPS, so they are not kept here.
-      const located = await fromBlob(file, await writeMetadataToBlob(await rewriteNativeExif(blobOf(file), clearNativeLocation), withoutLocation(file.rawMetadata), [], { keepSecondaryImages: false }));
-      if (!located.privacyReport.hasGps && !located.privacyReport.inspectionWarning) return located;
-      URL.revokeObjectURL(located.thumbnailUrl);
-    } catch { /* Formats that cannot be rewritten in place fall back to the cleaning below. */ }
-    const cleaned = await fromBlob(file, await stripGpsFromBlob(blobOf(file)));
-    if (!cleaned.privacyReport.hasGps) return cleaned;
-    URL.revokeObjectURL(cleaned.thumbnailUrl);
-    // Coordinates can also be embedded in free-form EXIF comments.
-    return fromBlob(file, await stripAllMetadataFromBlob(blobOf(file)));
-  };
-  const removeSerials = async (file: MetaFile) => {
-    const sensitive = (key: string) => /serialnumber|ownername|makernote|imageuniqueid/i.test(key.replace(/[^a-z]/gi, ''));
-    const scrub = (value: any): any => {
-      if (value instanceof Date || ArrayBuffer.isView(value)) return value;
-      if (Array.isArray(value)) return value.map(scrub);
-      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([key]) => !sensitive(key)).map(([key, item]) => [key, scrub(item)]));
-      if (typeof value === 'string' && /^\s*[\[{]/.test(value)) { try { return JSON.stringify(scrub(JSON.parse(value))); } catch { /* Plain text. */ } }
-      return value;
-    };
-    const raw = scrub(file.rawMetadata);
-    delete raw.pngChunks;
-    const keys = new Set([...Object.keys(file.rawMetadata.exif || {}).filter(sensitive), 'BodySerialNumber', 'LensSerialNumber', 'CameraSerialNumber', 'CameraOwnerName', 'MakerNote', 'ImageUniqueID']);
-    // Secondary JPEG images can repeat the serial numbers in their own EXIF, so they are not kept here.
-    const blob = await writeMetadataToBlob(blobOf(file), raw, [...keys].map((key) => ({ section: 'exif', key, remove: true })), { keepSecondaryImages: false });
-    const result = await fromBlob(file, blob);
-    if (result.privacyReport.hasDeviceSerial || result.privacyReport.inspectionWarning) {
-      URL.revokeObjectURL(result.thumbnailUrl);
-      throw new Error('Some device identifiers could not be removed safely. Use full social sanitization for this image.');
-    }
-    return result;
-  };
-  const removeAi = async (file: MetaFile) => {
-    const { aiCleanLevel: level, aiKeepAttribution: keepAttribution } = get();
-    const result = await fromBlob(file, await removeAiMetadataFromBlob(blobOf(file), file.rawMetadata, { level, keepAttribution }));
-    // The cleaned file is parsed again, so this checks the bytes that will be downloaded.
-    const problem = cleaningProblem(result, level);
-    if (problem) {
-      URL.revokeObjectURL(result.thumbnailUrl);
-      throw new Error(`${problem}. ${level === 'all' ? 'The image was left unchanged.' : 'Use the Everything level for this image.'}`);
-    }
-    return result;
-  };
+  const social = (file: MetaFile) => edit(file, { kind: 'social' });
+  const removeGps = (file: MetaFile) => edit(file, { kind: 'remove-gps' });
+  const removeSerials = (file: MetaFile) => edit(file, { kind: 'remove-serials' });
+  const removeAi = (file: MetaFile) => edit(file, { kind: 'remove-ai', level: get().aiCleanLevel, keepAttribution: get().aiKeepAttribution });
+  const stripAll = (file: MetaFile) => edit(file, { kind: 'strip-all' });
   /** Starts a cancellable job in the Batch Queue; `finish` records the outcome and releases the cancel control. */
   const startJob = (name: string, type: BatchJob['type']) => {
     const job: BatchJob = { id: uid(), name, type, status: 'RUNNING', total: 0, completed: 0, failed: 0, progress: 0, createdAt: Date.now(), errors: [] };
@@ -462,7 +432,8 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
       }
     };
   };
-  const writeRaw = async (file: MetaFile, raw: RawMetadata, edits: NativeEdit[] = []) => fromBlob(file, await writeMetadataToBlob(blobOf(file), raw, edits));
+  const writeRaw = (file: MetaFile, raw: RawMetadata, edits: NativeEdit[] = []) => edit(file, { kind: 'write', metadata: raw, edits });
+  const nothingToDo = (title: string, description: string) => { const empty = !get().files.length; get().addToast({ type: 'info', title: empty ? 'No Images' : title, description: empty ? 'Import images first.' : description }); return Promise.resolve(!empty); };
   const editTag = (id: string, section: string, key: string, value: any, remove = false) => mutate(id, remove ? 'Tag Deleted' : 'Tag Saved', async (file) => {
     if (!['exif', 'iptc', 'xmp', 'gps'].includes(section) || !key.trim() || ['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error('Invalid metadata section or tag name.');
     if (section === 'gps') throw new Error('Use Remove GPS to remove the complete location safely. Individual GPS edits are not supported.');
@@ -489,7 +460,11 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     },
     files: [], activeFileId: null, selectedFileIds: [], compareFileIds: [null, null], presets: DEFAULT_PRESETS, batchJobs: [],
     clearCompletedJobs: () => set((state) => ({ batchJobs: state.batchJobs.filter((job) => job.status === 'RUNNING' || job.status === 'QUEUED') })),
-    cancelBatch: () => { if (!activeBatch) return; cancelRequested = true; activeBatch.controller.abort(); },
+    cancelBatch: () => {
+      if (activeImport) activeImport.cancelled = true;
+      if (!activeBatch) return;
+      cancelRequested = true; activeBatch.controller.abort();
+    },
     toasts: [],
     addToast: (toast) => {
       const id = uid();
@@ -500,7 +475,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     isCommandPaletteOpen: false, setIsCommandPaletteOpen: (open) => set({ isCommandPaletteOpen: open }),
     searchQuery: '', filterOptions: { format: 'ALL', seoStatus: 'ALL', privacyStatus: 'ALL', aiStatus: 'ALL' },
     setSearchQuery: (query) => set({ searchQuery: query }), setFilterOptions: (filters) => set((state) => ({ filterOptions: { ...state.filterOptions, ...filters } })),
-    aiEnabled: false, geminiApiKey: '', selectedModel: DEFAULT_GEMINI_MODEL, isProcessing: false, processingMessage: '', activeTab: 'inspector', isAiSettingsOpen: false,
+    aiEnabled: false, geminiApiKey: '', selectedModel: DEFAULT_GEMINI_MODEL, isProcessing: false, isImporting: false, processingMessage: '', activeTab: 'inspector', isAiSettingsOpen: false,
     setAiEnabled: (enabled) => { if (!enabled) stopAiBatch(); set({ aiEnabled: enabled }); },
     toggleAI: () => { if (get().aiEnabled) stopAiBatch(); set((state) => ({ aiEnabled: !state.aiEnabled })); },
     setApiKey: (key) => { if (!key.trim()) stopAiBatch(); set({ geminiApiKey: key.trim() }); }, setSelectedModel: (model) => set({ selectedModel: normalizeGeminiModel(model) }),
@@ -513,31 +488,55 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
       const generation = importGeneration;
       return run(`Importing ${files.length} images…`, async () => {
         if (!files.length) return false;
-        let imported = 0; const errors: string[] = [];
-        for (const file of files) {
-          try {
-            if (generation !== importGeneration) break;
-            if (get().files.length >= QUEUE_LIMITS.files || get().files.reduce((size, item) => size + item.originalBlob.size, 0) + file.size > QUEUE_LIMITS.bytes) throw new Error('The queue is limited to 500 images and 256 MB. Export and clear some images before importing more.');
-            const parsed = await parseDeepMetadata(file);
-            if (generation !== importGeneration) { URL.revokeObjectURL(parsed.thumbnailUrl); continue; }
-            parsed.name = safeFilename(parsed.name, parsed.type);
-            set((state) => {
-              const combined = [...state.files, parsed];
-              const first = state.compareFileIds[0] || combined[0]?.id || null;
-              const second = state.compareFileIds[1] || combined.find((item) => item.id !== first)?.id || null;
-              return { files: combined, activeFileId: state.activeFileId || parsed.id, compareFileIds: [first, second] };
-            });
-            imported++;
-          } catch (error) { errors.push(`${file.name}: ${errorMessage(error)}`); }
-          set({ processingMessage: `Imported ${imported}/${files.length} images…` });
-        }
-        if (generation !== importGeneration) return false;
-        get().addToast({ type: errors.length ? imported ? 'warning' : 'error' : 'success', title: errors.length ? 'Import Finished with Errors' : 'Files Imported', description: `${imported} image(s) imported.${errors[0] ? ` ${errors[0]}` : ''}` });
+        const errors: string[] = [], parsed: (MetaFile | null)[] = [], job = activeImport = { cancelled: false };
+        let next = 0, shown = 0, imported = 0, updated = 0, count = get().files.length, bytes = get().files.reduce((size, item) => size + item.originalBlob.size, 0);
+        const stopped = () => job.cancelled || generation !== importGeneration;
+        // Images appear in the order they were chosen. Showing them in groups keeps the page from rendering the list for each one.
+        const show = (force = false) => {
+          if (!force && performance.now() - updated < 150) return;
+          const ready: MetaFile[] = [];
+          while (shown < parsed.length && parsed[shown] !== undefined) { const item = parsed[shown++]; if (item) ready.push(item); }
+          updated = performance.now();
+          set((state) => {
+            if (!ready.length) return { processingMessage: `Imported ${imported}/${files.length} images…` };
+            const combined = [...state.files, ...ready], first = state.compareFileIds[0] || combined[0]?.id || null;
+            const second = state.compareFileIds[1] || combined.find((item) => item.id !== first)?.id || null;
+            return { files: combined, activeFileId: state.activeFileId || ready[0].id, compareFileIds: [first, second], processingMessage: `Imported ${imported}/${files.length} images…` };
+          });
+        };
+        const importNext = async (): Promise<void> => {
+          while (next < files.length && !stopped()) {
+            const index = next++, file = files[index];
+            let reserved = false;
+            try {
+              checkImageSize(file);
+              if (count >= QUEUE_LIMITS.files || bytes + file.size > QUEUE_LIMITS.bytes) throw new Error('The queue is limited to 500 images and 256 MB. Export and clear some images before importing more.');
+              count++; bytes += file.size; reserved = true;
+              const { scan, thumbnail } = await runTask({ kind: 'scan', blob: file, thumbnail: true });
+              const item = await buildMetaFile(file, scan);
+              if (generation !== importGeneration) { releaseUrls(item); return; }
+              item.name = safeFilename(item.name, item.type);
+              if (thumbnail) item.gridUrl = URL.createObjectURL(thumbnail);
+              parsed[index] = item; imported++;
+            } catch (error) {
+              if (reserved) { count--; bytes -= file.size; }
+              parsed[index] = null; errors.push(`${file.name}: ${errorMessage(error)}`);
+            }
+            if (!stopped()) show();
+          }
+        };
+        set({ isImporting: true });
+        try { await Promise.all(Array.from({ length: Math.min(engineCapacity(), files.length) }, importNext)); }
+        finally { activeImport = null; set({ isImporting: false }); }
+        if (generation !== importGeneration) { for (const item of parsed.slice(shown)) if (item) releaseUrls(item); return false; }
+        show(true);
+        if (job.cancelled) { get().addToast({ type: 'warning', title: 'Import Cancelled', description: `${imported} of ${files.length} image(s) were added before cancelling.` }); return false; }
+        get().addToast({ type: errors.length ? imported ? 'warning' : 'error' : 'success', title: errors.length ? 'Import Finished with Errors' : 'Files Imported', description: `${imported} image(s) imported.${errors.length ? ` ${errors.length} could not be added. ${errors[0]}` : ''}` });
         return errors.length === 0;
       });
     },
     removeFile: (id) => {
-      const file = get().files.find((f) => f.id === id); if (file) URL.revokeObjectURL(file.thumbnailUrl);
+      const file = get().files.find((f) => f.id === id); if (file) releaseUrls(file);
       set((state) => {
         const files = state.files.filter((f) => f.id !== id);
         const [left, right] = state.compareFileIds.map((value) => value === id ? null : value);
@@ -546,12 +545,15 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
         return { files, activeFileId: state.activeFileId === id ? files[0]?.id || null : state.activeFileId, selectedFileIds: state.selectedFileIds.filter((value) => value !== id), compareFileIds };
       });
     },
-    clearFiles: () => { importGeneration++; get().files.forEach((f) => URL.revokeObjectURL(f.thumbnailUrl)); set({ files: [], activeFileId: null, selectedFileIds: [], compareFileIds: [null, null], searchQuery: '' }); },
+    clearFiles: () => { importGeneration++; get().files.forEach((f) => releaseUrls(f)); set({ files: [], activeFileId: null, selectedFileIds: [], compareFileIds: [null, null], searchQuery: '' }); },
     updateTag: (id, section, key, value) => editTag(id, section, key, value), deleteTag: (id, section, key) => editTag(id, section, key, undefined, true),
     stripGps: (id) => mutate(id, 'GPS Removed', removeGps),
-    stripAllGps: () => batch('Batch GPS Removal', 'STRIP_GPS', get().files.filter((f) => f.privacyReport.hasGps || f.privacyReport.inspectionWarning).map((f) => f.id), removeGps),
-    stripAllMetadata: (id) => mutate(id, 'Metadata Removed', async (file) => fromBlob(file, await stripAllMetadataFromBlob(blobOf(file)))),
-    stripAllMetadataBatch: () => batch('Batch Metadata Removal', 'SANITIZE_SOCIAL', get().files.map((f) => f.id), async (file) => fromBlob(file, await stripAllMetadataFromBlob(blobOf(file)))),
+    stripAllGps: () => {
+      const targets = get().files.filter((f) => f.privacyReport.hasGps || f.privacyReport.inspectionWarning).map((f) => f.id);
+      return targets.length ? batch('Batch GPS Removal', 'STRIP_GPS', targets, removeGps) : nothingToDo('No GPS Found', 'None of these images carry a location.');
+    },
+    stripAllMetadata: (id) => mutate(id, 'Metadata Removed', stripAll),
+    stripAllMetadataBatch: () => batch('Batch Metadata Removal', 'SANITIZE_SOCIAL', get().files.map((f) => f.id), stripAll),
     sanitizeForSocial: (id) => mutate(id, 'Social Sanitization Complete', social),
     batchSanitizeForSocial: () => batch('Social Sanitization', 'SANITIZE_SOCIAL', get().files.map((f) => f.id), social),
     applyAiSeo: (id, seo, actor = 'User') => set((state) => ({ files: state.files.map((file) => file.id === id ? { ...file, seoData: { ...file.seoData, ...seo }, isDirty: true, history: actor === 'AI' ? [snapshot(file, 'Generated SEO draft', 'AI'), ...file.history].slice(0, 50) : file.history } : file) })),
@@ -613,7 +615,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
           const { job, signal, publish, finish } = startJob(`Clean ZIP: ${archive.name}`, 'CLEAN_ZIP');
           let published = 0;
           try {
-            const result = await cleanZipArchive(archive, archive.name, { level, keepAttribution, ...zipBehaviour }, {
+            const result = await runTask({ kind: 'clean-zip', blob: archive, name: archive.name, options: { level, keepAttribution, ...zipBehaviour } }, {
               signal,
               onProgress: ({ phase, done, total, current, percent }) => {
                 job.total = total; job.completed = done;
@@ -629,7 +631,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
             job.total = report.entries.length; job.completed = report.entries.length - failures.length; job.failed = failures.length;
             job.errors = failures.map((entry) => `${entry.path}: ${entry.note ?? 'Could not be cleaned.'}`);
             finish(failures.length ? 'FAILED' : 'COMPLETED');
-            set((state) => ({ zipResults: [{ id: uid(), createdAt: Date.now(), ...result }, ...state.zipResults].slice(0, ZIP_RESULTS_KEPT) }));
+            set((state) => ({ zipResults: [{ id: uid(), createdAt: Date.now(), source: archive, ...result }, ...state.zipResults].slice(0, ZIP_RESULTS_KEPT) }));
             if (failures.length) ok = false;
             // An archive with nothing left in it is not worth a download; the report explains why.
             if (!report.entries.some((entry) => entry.output)) {
@@ -653,9 +655,11 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
         return ok;
       });
     },
-    downloadZipResult: (id) => {
+    downloadZipResult: async (id) => {
       const item = get().zipResults.find((result) => result.id === id);
-      try { if (item) saveAs(item.blob, item.name); } catch (error) { notify('Download Failed', error); }
+      if (!item) return;
+      try { if (!await isReadable(item.source)) throw new Error('The original ZIP was changed, moved, or deleted, and the cleaned copy still reads unchanged files from it. Clean the ZIP again.'); saveAs(item.blob, item.name); }
+      catch (error) { notify('Download Failed', error); }
     },
     downloadZipReport: (id) => {
       const item = get().zipResults.find((result) => result.id === id);
@@ -670,7 +674,9 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
         const notes: string[] = [];
         try {
           for (const archive of archives) {
-            const result = await extractZipImages(archive, archive.name, { maxFiles: Math.max(0, QUEUE_LIMITS.files - get().files.length - images.length) });
+            // Unpacking stops when the queue is full, so a large archive is never held in memory as a whole.
+            const queued = [...get().files.map((file) => file.originalBlob), ...images];
+            const result = await runTask({ kind: 'zip-images', blob: archive, name: archive.name, options: { maxFiles: Math.max(0, QUEUE_LIMITS.files - queued.length), maxBytes: Math.max(0, QUEUE_LIMITS.bytes - queued.reduce((size, blob) => size + blob.size, 0)) } });
             images.push(...result.files); skipped += result.skipped; notes.push(...result.notes);
           }
         } catch (error) { notify('ZIP Could Not Be Imported', error); return false; }
@@ -694,7 +700,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
         if (preset.stripGps) {
           const previous = base;
           try { base = await removeGps(base); }
-          finally { if (previous !== file) URL.revokeObjectURL(previous.thumbnailUrl); }
+          finally { if (previous !== file) releaseUrls(previous, base); }
         }
       }
       try {
@@ -736,30 +742,41 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     restoreHistory: (id, historyId) => mutate(id, 'Version Restored', async (file) => {
       const record = file.history.find((h) => h.id === historyId);
       if (!record?.previousRaw || !record.previousBlob) throw new Error('This entry has no restorable snapshot.');
-      const restored = await fromBlob(file, record.previousBlob);
-      return { ...restored, rawMetadata: clone(record.previousRaw), seoData: clone(record.previousSeo || seoFromRaw(record.previousRaw)), name: record.previousName || file.name, privacyReport: analyzePrivacyRisks(record.previousRaw) };
+      const restored = await edit({ ...file, modifiedBlob: record.previousBlob, inMemory: true }, { kind: 'rescan' });
+      const privacyReport = { ...analyzePrivacyRisks(record.previousRaw), ...(restored.privacyReport.inspectionWarning ? { inspectionWarning: restored.privacyReport.inspectionWarning } : {}) };
+      return { ...restored, rawMetadata: record.previousRaw, seoData: clone(record.previousSeo || seoFromRaw(record.previousRaw)), name: record.previousName || file.name, privacyReport };
     }),
     renameFile: (id, name) => {
       const file = get().files.find((f) => f.id === id); if (!file || !name.trim()) return;
       commit(file, { ...file, name: safeFilename(name, file.type) }, 'File Renamed');
     },
-    exportSingle: (id) => { try { const file = get().files.find((f) => f.id === id); if (file) saveAs(blobOf(file), safeFilename(file.name, file.type)); } catch (error) { notify('Download Failed', error); } },
+    exportSingle: async (id) => {
+      const file = get().files.find((f) => f.id === id);
+      if (!file) return;
+      try { if (!await isReadable(blobOf(file))) throw new Error(SOURCE_CHANGED); saveAs(blobOf(file), safeFilename(file.name, file.type)); }
+      catch (error) { notify('Download Failed', error); }
+    },
     exportAllZip: (ids) => run('Packaging ZIP archive…', async () => {
       const files = ids?.length ? get().files.filter((file) => ids.includes(file.id)) : [...get().files];
       if (!files.length) throw new Error('Import images before exporting.');
-      const zip = new JSZip(), used = new Set<string>();
-      for (const file of files) {
+      const zip = new ZipWriter(), used = new Set<string>();
+      for (const [index, file] of files.entries()) {
         const base = safeFilename(file.name, file.type); let name = base, suffix = 2;
         while (used.has(name.toLowerCase())) name = base.replace(/(\.[^.]+)$/, `-${suffix++}$1`);
-        used.add(name.toLowerCase()); zip.file(`metaforge_export/${name}`, await blobOf(file).arrayBuffer());
+        used.add(name.toLowerCase());
+        if (!await isReadable(blobOf(file))) throw new Error(`${file.name}: ${SOURCE_CHANGED}`);
+        await zip.add(`metaforge_export/${name}`, blobOf(file));
+        if (index % 10 === 9) set({ processingMessage: `Packaging ZIP: ${index + 1}/${files.length} images` });
       }
-      const content = await zip.generateAsync({ type: 'blob' }, ({ percent }) => set({ processingMessage: `Packaging ZIP: ${Math.round(percent)}%` }));
-      saveAs(content, `metaforge_export_${new Date().toISOString().slice(0, 10)}.zip`);
+      saveAs(zip.finish(), `metaforge_export_${new Date().toISOString().slice(0, 10)}.zip`);
       get().addToast({ type: 'success', title: 'ZIP Export Complete', description: `${files.length} images packaged.` });
       return true;
     }),
     exportMetadataJson: (id) => { const file = get().files.find((f) => f.id === id); if (file) exportFile(metadataJson(jsonRecord(file)), 'application/json', `${file.name.replace(/\.[^.]+$/, '')}_metadata.json`); },
-    exportAllMetadataJson: () => { if (get().files.length) exportFile(metadataJson(get().files.map(jsonRecord)), 'application/json', 'metaforge_catalog.json'); },
+    exportAllMetadataJson: () => {
+      if (!get().files.length) { notify('Export Failed', new Error('Import images before exporting.')); return; }
+      exportFile(metadataJson(get().files.map(jsonRecord)), 'application/json', 'metaforge_catalog.json');
+    },
     exportMetadataCsv: () => {
       if (!get().files.length) { notify('Export Failed', new Error('Import images before exporting.')); return; }
       exportFile(buildMetadataCsv(get().files), 'text/csv;charset=utf-8', `metaforge_catalog_${new Date().toISOString().slice(0, 10)}.csv`);

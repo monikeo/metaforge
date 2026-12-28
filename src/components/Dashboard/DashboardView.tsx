@@ -16,7 +16,6 @@ import {
   MapPinOff, 
   GitCompare 
 } from 'lucide-react';
-import { createSampleExifImage, createSampleAiPng } from '@/lib/sample-data';
 
 export default function DashboardView() {
   const { files, setCurrentView, setActiveFile, addFiles, addToast, isProcessing, stripAllGps, batchSanitizeForSocial } =
@@ -30,6 +29,7 @@ export default function DashboardView() {
 
   const handleLoadSampleDemo = async () => {
     try {
+    const { createSampleExifImage, createSampleAiPng } = await import('@/lib/sample-data');
     const sample1 = await createSampleExifImage({
       title: 'Shibuya Crossing Night Street Photography',
       cameraMake: 'Sony',
@@ -235,8 +235,10 @@ export default function DashboardView() {
                   <div className="w-12 h-12 rounded-xl overflow-hidden bg-black shrink-0 border border-neutral-800">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={file.thumbnailUrl}
+                      src={file.gridUrl ?? file.thumbnailUrl}
                       alt={file.name}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover"
                     />
                   </div>

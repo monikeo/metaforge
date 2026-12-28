@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { useMetaForge } from '@/lib/store';
 import { getGpsCoordinates } from '@/lib/privacy-rules';
-import { firstText } from '@/lib/metadata-writer';
+import { firstText } from '@/lib/metadata-text';
 import type { MetaFile } from '@/lib/types';
 import TagEditorModal from '../Inspector/TagEditorModal';
 import { 

@@ -29,12 +29,12 @@ export default function Header() {
 
   const {
     files, currentView, setCurrentView, aiEnabled, toggleAI, setIsAiSettingsOpen, stripAllGps, batchSanitizeForSocial,
-    exportAllZip, exportAllMetadataJson, exportMetadataCsv, isProcessing, processingMessage, batchJobs, cancelBatch
+    exportAllZip, exportAllMetadataJson, exportMetadataCsv, isProcessing, isImporting, processingMessage, batchJobs, cancelBatch
   } = useMetaForge('files', 'currentView', 'setCurrentView', 'aiEnabled', 'toggleAI', 'setIsAiSettingsOpen', 'stripAllGps', 'batchSanitizeForSocial',
-    'exportAllZip', 'exportAllMetadataJson', 'exportMetadataCsv', 'isProcessing', 'processingMessage', 'batchJobs', 'cancelBatch');
+    'exportAllZip', 'exportAllMetadataJson', 'exportMetadataCsv', 'isProcessing', 'isImporting', 'processingMessage', 'batchJobs', 'cancelBatch');
 
   const gpsCount = files.filter((f) => f.privacyReport.hasGps).length;
-  const batchRunning = batchJobs.some((job) => job.status === 'RUNNING');
+  const batchRunning = isImporting || batchJobs.some((job) => job.status === 'RUNNING');
 
   return (
     <header className="shrink-0 sticky top-0 z-40 w-full border-b border-neutral-800/80 bg-neutral-950/90 backdrop-blur-md pt-safe">

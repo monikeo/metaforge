@@ -97,6 +97,10 @@ export interface MetaFile {
   originalBlob: Blob;
   modifiedBlob: Blob | null;
   thumbnailUrl: string;
+  /** Small preview for lists. Lists use the photo itself when the browser could not make one. */
+  gridUrl?: string;
+  /** True once the image data lives in memory instead of the file on disk. */
+  inMemory?: boolean;
   rawMetadata: {
     file?: Record<string, any>;
     exif?: Record<string, any>;
@@ -112,7 +116,6 @@ export interface MetaFile {
   aiProvenance: AiProvenanceReport;
   seoData: SeoMetadata;
   privacyReport: PrivacyRiskReport;
-  rawHexSample?: string;
   isDirty?: boolean;
   history: MetadataHistoryItem[];
   sourceTags?: Record<string, 'Camera' | 'User' | 'AI' | 'Preset' | 'System'>;

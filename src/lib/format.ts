@@ -1,4 +1,4 @@
-import { formatExifDate, metadataText } from './metadata-writer';
+import { formatExifDate, metadataText } from './metadata-text';
 
 export const isBinaryValue = (value: unknown): value is ArrayBuffer | ArrayBufferView => value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 const isLanguageAlternative = (value: unknown): value is { lang?: string; value?: unknown } =>

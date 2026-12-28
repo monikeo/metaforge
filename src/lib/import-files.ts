@@ -1,6 +1,6 @@
 import { useMetaForgeStore } from './store';
-import { SUPPORTED_FORMATS_LABEL } from './metadata-writer';
-import { isZipFile } from './zip-cleaner';
+import { SUPPORTED_FORMATS_LABEL } from './metadata-text';
+import { isZipFile } from './zip-report';
 
 const IMAGE_EXTENSION = /\.(jpe?g|jfif|png|apng|webp|avif|tiff?|heic|heif|gif)$/i;
 // Formats the app can read. Other image types (SVG, BMP, ICO) are skipped up front instead of failing one by one.
