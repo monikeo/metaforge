@@ -4,6 +4,7 @@ import ModalOverlay from '@/components/ModalOverlay';
 
 import React, { useState, useRef } from 'react';
 import { BUILT_IN_PRESET_IDS, validatePreset, useMetaForge } from '@/lib/store';
+import { localDate } from '@/lib/format';
 import { 
   Sliders, 
   Plus, 
@@ -86,7 +87,7 @@ export default function PresetsView() {
   const handleExportPresets = () => {
     const dataStr = JSON.stringify(presets, null, 2);
     const blob = new Blob([dataStr], { type: 'application/json;charset=utf-8' });
-    saveAs(blob, `metaforge-presets-${new Date().toISOString().split('T')[0]}.json`);
+    saveAs(blob, `metaforge-presets-${localDate()}.json`);
     addToast({
       type: 'info',
       title: 'Presets Exported',

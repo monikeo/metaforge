@@ -16,6 +16,7 @@ import type { ImageEdit } from './image-tasks';
 import { buildMetaFile, checkImageSize } from './meta-file';
 import { isExifDateTag, normalizeExifDate, seoFromRaw, SUPPORTED_FORMATS_LABEL } from './metadata-text';
 import type { NativeEdit } from './metadata-writer';
+import { localDate } from './format';
 import { ZipWriter } from './zip-archive';
 import { DEFAULT_ZIP_BEHAVIOUR, summarizeZipReport, zipReportCsv, ZipCancelledError, type ZipBehaviour, type ZipCleanReport } from './zip-report';
 import { analyzePrivacyRisks } from './privacy-rules';
@@ -233,7 +234,7 @@ export function renameFromTemplate(file: Pick<MetaFile, 'name' | 'type' | 'seoDa
   const tokens: Record<string, string> = {
     title: slug(file.seoData.title || file.name.replace(/\.[^.]+$/, '')),
     artist: slug(String(file.rawMetadata.exif?.Artist || file.rawMetadata.iptc?.Byline || 'creator')),
-    date: new Date().toISOString().slice(0, 10), counter: String(index + 1).padStart(3, '0')
+    date: localDate(), counter: String(index + 1).padStart(3, '0')
   };
   if (/\{(?!title\}|artist\}|date\}|counter\})[^}]*\}/.test(template)) throw new Error('Unknown template token. Use {title}, {artist}, {date}, or {counter}.');
   return safeFilename(template.replace(new RegExp(`\\{(${TEMPLATE_TOKENS.join('|')})\\}`, 'g'), (_, key: string) => tokens[key]), file.type);
@@ -795,7 +796,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
         await zip.add(`metaforge_export/${name}`, blobOf(file));
         if (index % 10 === 9) set({ processingMessage: `Packaging ZIP: ${index + 1}/${files.length} images` });
       }
-      saveAs(zip.finish(), `metaforge_export_${new Date().toISOString().slice(0, 10)}.zip`);
+      saveAs(zip.finish(), `metaforge_export_${localDate()}.zip`);
       get().addToast({ type: 'success', title: 'ZIP Export Complete', description: `${files.length} images packaged.` });
       return true;
     }),
@@ -806,7 +807,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     },
     exportMetadataCsv: () => {
       if (!get().files.length) { notify('Export Failed', new Error('Import images before exporting.')); return; }
-      exportFile(buildMetadataCsv(get().files), 'text/csv;charset=utf-8', `metaforge_catalog_${new Date().toISOString().slice(0, 10)}.csv`);
+      exportFile(buildMetadataCsv(get().files), 'text/csv;charset=utf-8', `metaforge_catalog_${localDate()}.csv`);
     }
   };
 }, {

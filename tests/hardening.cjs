@@ -9,7 +9,7 @@ global.Image = class { set src(_value) { this.naturalWidth = 16; this.naturalHei
 const writer = require('../src/lib/metadata-writer.ts');
 const reader = require('../src/lib/metadata-reader.ts');
 const { removeAiMetadataFromBlob, cleaningProblem } = require('../src/lib/metadata-cleaner.ts');
-const { useMetaForgeStore: store, safeFilename, validatePreset } = require('../src/lib/store.ts');
+const { useMetaForgeStore: store, renameFromTemplate, safeFilename, validatePreset } = require('../src/lib/store.ts');
 const { cleanZipArchive, extractZipImages, zipReportCsv } = require('../src/lib/zip-cleaner.ts');
 const { buildMetadataCsv } = require('../src/lib/catalog-export.ts');
 const piexif = require('piexifjs');
@@ -196,6 +196,16 @@ test('Presets leave blank fields alone, and names keep everything but the image 
   assert.deepEqual(validatePreset({ name: 'Imported', category: 'Custom', stripGps: true, stripSerials: false, tags: { keywords: [' '], artist: '' } }).tags, {});
   assert.equal(safeFilename('Client shoot v1.2', 'image/jpeg'), 'Client shoot v1.2.jpg');assert.equal(safeFilename('IMG_1.JPEG', 'image/jpeg'), 'IMG_1.jpg');assert.equal(safeFilename('scan.tiff', 'image/png'), 'scan.png');
   assert.equal(safeFilename('invoice\u202Egpj.exe', 'image/jpeg'), 'invoicegpj.exe.jpg', 'direction marks cannot hide the real ending');assert.equal(safeFilename('con.v2', 'image/png'), 'image-con.v2.png');assert.equal(safeFilename('...', 'image/png'), 'image.png');
+});
+test('File names use the date of the computer, not the date in London', () => {
+  const zone = process.env.TZ, file = { name: 'a.jpg', type: 'image/jpeg', seoData: {}, rawMetadata: {} };
+  try {
+    // One of these is on another date than UTC at any time of day.
+    for (const TZ of ['Pacific/Kiritimati', 'Etc/GMT+12']) {
+      process.env.TZ = TZ; const now = new Date(), expected = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
+      assert.equal(renameFromTemplate(file, '{date}', 0), `${expected}.jpg`, TZ);
+    }
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; }
 });
 test('Actions with nothing to do say so', async () => {
   S().clearFiles();await S().addFiles([new File([png], 'plain.png', { type: 'image/png' })]);
