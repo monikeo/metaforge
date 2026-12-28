@@ -192,9 +192,8 @@ export function nativeExifData(bytes: Uint8Array): Uint8Array | null {
  * Exact UserComment bytes (as a binary string) and the TIFF byte order. exifr decodes this field as UTF-8,
  * which destroys UTF-16 text, so UNICODE comments must be read from the native block.
  */
-export function readNativeUserComment(bytes: Uint8Array): { binary: string; littleEndian: boolean } | null {
+export function readNativeUserComment(data: Uint8Array | null): { binary: string; littleEndian: boolean } | null {
   try {
-    const data = nativeExifData(bytes);
     if (!data) return null;
     const exif = readExif(data), comment = exif.ifds.Exif.get(piexif.ExifIFD.UserComment);
     return comment ? { binary: Array.from(comment.bytes, (byte) => String.fromCharCode(byte)).join(''), littleEndian: exif.littleEndian } : null;

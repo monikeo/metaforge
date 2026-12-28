@@ -3,6 +3,7 @@ import type { AiProvenanceReport, AiWorkflowInfo, MetaFile, PrivacyRiskReport } 
 import { analyzePrivacyRisks } from './privacy-rules';
 import { isPromptKey, scanAiProvenance, type Region } from './ai-provenance';
 import { encodeText, inflateBytes, join, latin1, utf8 } from './bytes';
+import { heifMetadata } from './heif';
 import { isExifSegment, isIccSegment, JPEG, jpegPacket, jpegSegments, jpegXmpPackets } from './jpeg';
 import { buildMetaFile, checkImageSize } from './meta-file';
 import { imageFormat, containerPackets, gifBlocks, isPngText, isRawProfileKey, MIRRORED_SNAPSHOT_FIELDS, nativeExifData, PNG_XMP_KEY, pngChunk, pngTextKey, readEmbeddedSnapshot, readNativeUserComment } from './metadata-writer';
@@ -83,17 +84,24 @@ export function decodeRawProfile(value: string): Uint8Array {
 }
 
 const EXIFR_OPTIONS = { tiff: true, icc: true, iptc: true, jfif: true, ihdr: true, exif: true, gps: true, makerNote: true, userComment: true, translateKeys: true, reviveValues: true, translateValues: false, sanitize: false, mergeOutput: false };
-const parseBlocks = async (bytes: Uint8Array): Promise<Record<string, any>> => await exifr.parse(bytes.slice().buffer as ArrayBuffer, { ...EXIFR_OPTIONS, xmp: false }) ?? {};
+interface ParsedBlocks { blocks: Record<string, any>; /** exifr lists its errors in the result instead of throwing them. */ failed: boolean }
+async function parseBlocks(bytes: Uint8Array, options: object = { xmp: false }): Promise<ParsedBlocks> {
+  const { errors, ...blocks } = await exifr.parse(bytes.slice().buffer as ArrayBuffer, { ...EXIFR_OPTIONS, ...options }) ?? {};
+  return { blocks, failed: Boolean(errors?.length) };
+}
 /** Parses an EXIF block after checking every count and offset. Damaged entries are left out, because following them could take forever. */
 async function parseExifBlock(data: Uint8Array): Promise<{ raw: Record<string, any>; damaged: boolean }> {
   if (data.length > EXIF_LIMIT) return { raw: {}, damaged: true };
   try {
     const exif = readExif(data);
-    return { raw: await parseBlocks(exif.damaged ? writeExif(exif) : tiffBlock(data)), damaged: exif.damaged };
+    const { blocks, failed } = await parseBlocks(exif.damaged ? writeExif(exif) : tiffBlock(data));
+    return { raw: blocks, damaged: exif.damaged || failed };
   } catch { return { raw: {}, damaged: true }; }
 }
 /** Wraps blocks in a minimal JPEG, so exifr reads them without walking the whole file. */
 const wrapJpeg = (segments: Uint8Array[]) => join([new Uint8Array([255, 0xd8]), ...segments, new Uint8Array([255, JPEG.EOI])]);
+/** A colour profile split into as many JPEG segments as it needs. */
+const iccSegments = (profile: Uint8Array) => { const size = 60000, count = Math.ceil(profile.length / size); return Array.from({ length: count }, (_, index) => jpegPacket(JPEG.APP2, join([encodeText('ICC_PROFILE\0'), new Uint8Array([index + 1, count]), profile.subarray(index * size, (index + 1) * size)]))); };
 const photoshopSegment = (data: Uint8Array) => jpegPacket(JPEG.APP13, latin1(data.subarray(0, 9)) === 'Photoshop' ? data : join([encodeText('Photoshop 3.0\0'), data]));
 
 type RawMetadata = Record<string, any>;
@@ -259,24 +267,32 @@ export async function scanImageMetadata(file: Blob, preloaded?: ArrayBuffer): Pr
   const raw: RawMetadata = {}, unpacked: Region[] = [], xmpPackets: string[] = [];
   let warning = '', png: PngTextContent | null = null;
   const warn = (message: string) => { warning ||= message; };
+  const UNREADABLE = 'Some metadata blocks could not be read. Sanitize the image before sharing it.';
+  const addBlocks = async (data: Uint8Array, options?: object) => {
+    const { blocks, failed } = await parseBlocks(data, options);
+    if (failed) warn(UNREADABLE);
+    fillMissing(raw, blocks);
+    return blocks;
+  };
   const addExif = async (data: Uint8Array) => {
     const parsed = await parseExifBlock(data);
     if (parsed.damaged) warn('Some EXIF entries are damaged and were skipped. Sanitize the image before sharing it.');
     fillMissing(raw, parsed.raw);
   };
+  let native: Uint8Array | null = null;
   try {
-    const native = nativeExifData(bytes);
+    native = nativeExifData(bytes);
     if (native) await addExif(native);
     if (format === 'image/jpeg') {
       const segments = jpegSegments(bytes), blocks = segments.filter((segment) => (segment.marker === JPEG.APP0 || segment.marker === JPEG.APP13 || isIccSegment(segment)) && !segment.afterScan);
-      if (blocks.length) fillMissing(raw, await parseBlocks(wrapJpeg(blocks.map(({ start, end }) => bytes.subarray(start, end)))));
+      if (blocks.length) await addBlocks(wrapJpeg(blocks.map(({ start, end }) => bytes.subarray(start, end))));
       // Readers only use the first EXIF block. Others can still give away a location or a serial number.
       for (const segment of segments) if (isExifSegment(segment) && segment.data !== native) await addExif(segment.data);
       xmpPackets.push(...jpegXmpPackets(bytes));
     } else if (format === 'image/png') {
       png = await readPngText(bytes);
       const head = containerPackets(bytes).filter((packet) => packet.type === 'IHDR' || packet.type === 'iCCP').map((packet) => packet.packet);
-      fillMissing(raw, await parseBlocks(join([bytes.subarray(0, 8), ...head, pngChunk('IEND', new Uint8Array(0))])).catch(() => ({})));
+      await addBlocks(join([bytes.subarray(0, 8), ...head, pngChunk('IEND', new Uint8Array(0))])).catch(() => {});
       for (const { xml, compressed } of png.xmp) { xmpPackets.push(xml); if (compressed) unpacked.push({ location: 'PNG XMP chunk', data: encodeText(xml), kind: 'xmp' }); }
       for (const [key, value] of Object.entries(png.text)) {
         if (!isRawProfileKey(key)) continue;
@@ -284,7 +300,7 @@ export async function scanImageMetadata(file: Blob, preloaded?: ArrayBuffer): Pr
         unpacked.push({ location: `PNG “${key}”`, data: profile, kind: 'xmp' });
         if (/xmp$/i.test(key)) xmpPackets.push(utf8(profile));
         else if (start.startsWith('http://ns.adobe.com/xap/1.0/')) xmpPackets.push(utf8(profile.subarray(29)));
-        else if (/(?:iptc|8bim)$/i.test(key)) { if (profile.length < 65000) fillMissing(raw, await parseBlocks(wrapJpeg([photoshopSegment(profile)]))); }
+        else if (/(?:iptc|8bim)$/i.test(key)) { if (profile.length < 65000) await addBlocks(wrapJpeg([photoshopSegment(profile)])); }
         else await addExif(profile);
       }
     } else if (format === 'image/webp') {
@@ -292,12 +308,19 @@ export async function scanImageMetadata(file: Blob, preloaded?: ArrayBuffer): Pr
     } else if (format === 'image/gif') {
       // GIF XMP is stored as plain text in front of a 258-byte trailer.
       for (const block of gifBlocks(bytes)) if (block.app === 'XMP DataXMP') xmpPackets.push(utf8(block.packet.subarray(14, Math.max(14, block.packet.length - 258))));
+    } else if (format === 'image/heic' || format === 'image/avif') {
+      const { exif, xmp, icc, damaged } = heifMetadata(bytes);
+      if (damaged) warn(UNREADABLE);
+      for (const block of exif) await addExif(block);
+      native = exif[0] ?? null;
+      for (const packet of xmp) xmpPackets.push(utf8(packet));
+      if (icc?.length) await addBlocks(wrapJpeg(iccSegments(icc)));
     } else {
-      const { xmp, ...parsed } = await exifr.parse(buffer, { ...EXIFR_OPTIONS, xmp: { parse: false } }) ?? {};
-      fillMissing(raw, parsed);
+      const { xmp } = await addBlocks(bytes, { xmp: { parse: false } });
+      delete raw.xmp;
       if (xmp) xmpPackets.push(typeof xmp === 'string' ? xmp : utf8(xmp));
     }
-  } catch { warn('Some metadata blocks could not be read. Sanitize the image before sharing it.'); }
+  } catch { warn(UNREADABLE); }
   for (const xml of xmpPackets) {
     try { if (xml.length > TEXT_LIMIT) throw new Error('XMP exceeds the reading limit.'); mergeXmp(raw, xml); }
     catch { warn('Some XMP metadata could not be read. Sanitize the image before sharing it.'); }
@@ -306,7 +329,7 @@ export async function scanImageMetadata(file: Blob, preloaded?: ArrayBuffer): Pr
 
   raw.exif = { ...raw.ifd0, ...raw.exif };
   delete raw.ifd0;
-  const nativeComment = typeof raw.exif.UserComment === 'string' && raw.exif.UserComment.startsWith('UNICODE') ? readNativeUserComment(bytes) : null;
+  const nativeComment = typeof raw.exif.UserComment === 'string' && raw.exif.UserComment.startsWith('UNICODE') ? readNativeUserComment(native) : null;
   if (nativeComment) raw.exif.UserComment = decodeUserComment(nativeComment.binary, nativeComment.littleEndian);
   for (const block of [raw.exif, raw]) {
     for (const key of ['UserComment', 'userComment']) if (block?.[key] !== undefined) block[key] = decodeUserComment(block[key]);

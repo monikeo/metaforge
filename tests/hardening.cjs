@@ -119,6 +119,49 @@ test('AI markers hidden in compressed XMP, hexadecimal profiles, repeated keywor
 
 // ---------------------------------------------------------------- Data that edits must keep
 
+/** Builds a HEIC or AVIF container around metadata items. Real writers differ in versions, base offsets, split items and items kept inside the header. */
+const u16 = (value) => { const out = Buffer.alloc(2); out.writeUInt16BE(value); return out; }, u32 = (value) => { const out = Buffer.alloc(4); out.writeUInt32BE(value); return out; };
+const box = (type, ...parts) => { const body = Buffer.concat(parts); return Buffer.concat([u32(body.length + 8), Buffer.from(type), body]); };
+const heif = (items, { brand = 'heic', version = 0, base = false, split = 1, inHeader = false } = {}) => {
+  const id = (value) => version === 2 ? u32(value) : u16(value), full = (number) => Buffer.from([number, 0, 0, 0]);
+  const infos = items.map(([kind], index) => box('infe', full(version === 2 ? 3 : 2), id(index + 1), u16(0), Buffer.from(kind === 'xmp' ? 'mime\0application/rdf+xml\0' : 'Exif\0')));
+  const bodies = items.map(([kind, data]) => kind === 'xmp' ? Buffer.from(data) : Buffer.concat([u32(6), Buffer.from('Exif\0\0'), data])), head = box('ftyp', Buffer.from(`${brand}\0\0\0\0mif1${brand}`));
+  const meta = (start) => {
+    let at = start;
+    const entries = bodies.map((body, index) => {
+      const step = Math.ceil(body.length / split), origin = base ? at : 0, extents = Array.from({ length: split }, (_, part) => Buffer.concat([u32(at + part * step - origin), u32(Math.min(step, body.length - part * step))]));
+      at += body.length;
+      return Buffer.concat([id(index + 1), ...(version ? [u16(inHeader ? 1 : 0)] : []), u16(0), u32(origin), u16(split), ...extents]);
+    });
+    return box('meta', full(0), box('hdlr', full(0), Buffer.from('\0\0\0\0pict'), Buffer.alloc(13)), box('iinf', full(0), u16(items.length), ...infos), box('iloc', full(version), Buffer.from([0x44, 0x40]), version === 2 ? u32(items.length) : u16(items.length), ...entries), ...(inHeader ? [box('idat', ...bodies)] : []));
+  };
+  return blobOf(Buffer.concat([head, meta(inHeader ? 0 : head.length + meta(0).length + 8), ...(inHeader ? [] : [box('mdat', ...bodies)])]), `image/${brand}`);
+};
+test('AVIF and HEIC: location, author, serial numbers and AI labels are found in every layout', async () => {
+  const camera = tiff([[0x010f, 2, ascii('Sony')], [0x013b, 2, ascii('Heif Artist')]], [[0xa431, 2, ascii('SN-HEIF')]], GPS), labels = xmp(`${AI_SOURCE}<dc:title>Heif title</dc:title>`);
+  for (const layout of [{}, { base: true }, { version: 1, base: true, split: 3 }, { version: 2, split: 2 }, { version: 1, inHeader: true }, { brand: 'avif', base: true }]) {
+    const scan = await reader.scanImageMetadata(heif([['exif', camera], ['xmp', labels]], layout)), name = JSON.stringify(layout);
+    assert.equal(scan.privacyReport.hasGps, true, `location: ${name}`); assert.equal(scan.privacyReport.hasDeviceSerial, true, `serial number: ${name}`);
+    assert.equal(scan.rawMetadata.exif.Artist, 'Heif Artist', name); assert.equal(scan.rawMetadata.xmp?.title, 'Heif title', name);
+    assert.ok(scan.aiProvenance.signals.some((signal) => signal.kind === 'SOURCE_TYPE'), `AI label: ${name}`); assert.equal(scan.privacyReport.inspectionWarning, undefined, name);
+  }
+  const located = await reader.scanImageMetadata(heif([['xmp', xmp('<exif:GPSLatitude>42,52.8S</exif:GPSLatitude><exif:GPSLongitude>147,19.2E</exif:GPSLongitude>')]])); assert.equal(located.privacyReport.hasGps, true, 'location that is only in XMP');
+  // Written by libheif, which uses base offsets.
+  const real = await reader.scanImageMetadata(blobOf(fs.readFileSync(`${__dirname}/fixtures/image.avif`), 'image/avif')); assert.equal(real.rawMetadata.exif.Artist, 'Fixture Artist'); assert.equal(real.privacyReport.hasGps, true);
+});
+test('Metadata that cannot be read is reported instead of being called clean', async () => {
+  const good = tiff([[0x010f, 2, ascii('Sony')]], [], GPS), bytes = await bytesOf(heif([['exif', good]])), outside = Buffer.from(bytes);
+  outside.writeUInt32BE(0x7fffffff, bytes.indexOf('iloc') + 4 + 4 + 2 + 2 + 2 + 2 + 4 + 2);
+  for (const [name, blob] of [['item outside the file', blobOf(outside, 'image/heic')], ['item that is not EXIF', heif([['exif', Buffer.from('not a camera block at all')]])], ['TIFF directory outside the file', blobOf(Buffer.concat([Buffer.from([0x49, 0x49, 42, 0, 255, 255, 0, 0]), Buffer.alloc(40)]), 'image/tiff')]]) {
+    const scan = await reader.scanImageMetadata(blob).catch((error) => assert.fail(`${name}: ${error.message}`)); assert.match(scan.privacyReport.inspectionWarning ?? '', /could not be read|damaged/, name);
+  }
+  // Tables that claim millions of pieces, boxes without a size and boxes that contain themselves.
+  const iloc = (count, piece) => box('iloc', Buffer.from([0, 0, 0, 0, 0, 0]), u16(65535), ...Array.from({ length: count }, () => piece)), info = box('iinf', Buffer.alloc(4), u16(1), box('infe', Buffer.from([2, 0, 0, 0]), u16(9), u16(0), Buffer.from('Exif\0')));
+  for (const [name, body] of [['65,535 empty pieces per item', [info, iloc(60000, Buffer.concat([u16(9), u16(0), u16(65535)]))]], ['boxes of size zero', [info, Buffer.alloc(200000)]], ['no table', [info]]]) {
+    const started = Date.now(); await reader.scanImageMetadata(blobOf(Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0mif1heic')), box('meta', Buffer.alloc(4), ...body)]), 'image/heic'));
+    assert.ok(Date.now() - started < 1000, `${name} took ${Date.now() - started} ms`);
+  }
+});
 test('Editing one tag keeps time zones, vendor tags, byte order, MakerNote position and the image data', async () => {
   const note = Buffer.from('MAKERNOTE-DATA-'.repeat(20));
   const block = tiff([[0x010f, 2, ascii('Apple')], [0x0112, 3, short(6)], [0x4746, 3, short(5)], [0xc4a5, 7, Buffer.from('PrintIM-DATA')]], [[0x9003, 2, ascii('2026:08:14 19:42:10')], [0x9010, 2, ascii('+10:00')], [0x9011, 2, ascii('+10:00')], [0x927c, 7, note], [0xa460, 3, short(2)]], GPS);
@@ -160,8 +203,8 @@ test('Actions with nothing to do say so', async () => {
   S().clearFiles();S().exportAllMetadataJson();assert.equal(S().toasts.at(-1).title, 'Export Failed');assert.match(S().toasts.at(-1).description, /Import images/);
 });
 test('The first edit makes the image independent of the file on disk, and undo entries share its data', async () => {
-  S().clearFiles();const body = Buffer.concat([jpg.subarray(0, 2), segment(254, Buffer.from('ORIGINAL')), jpg.subarray(2)]);let reads = 0, available = true;
-  const file = new File([body], 'disk.jpg', { type: 'image/jpeg' }), read = file.arrayBuffer.bind(file);file.arrayBuffer = () => { reads++; return available ? read() : Promise.reject(new Error('NotReadableError')); };
+  S().clearFiles();const body = Buffer.concat([jpg.subarray(0, 2), segment(254, Buffer.from('ORIGINAL')), jpg.subarray(2)]);let available = true;
+  const file = new File([body], 'disk.jpg', { type: 'image/jpeg' }), read = file.arrayBuffer.bind(file);file.arrayBuffer = () => available ? read() : Promise.reject(new Error('NotReadableError'));
   await S().addFiles([file]);const id = S().files[0].id;assert.equal(await S().updateTag(id, 'iptc', 'Headline', 'One'), true);available = false;
   assert.equal(S().files[0].inMemory, true);assert.equal(await S().updateTag(id, 'iptc', 'Headline', 'Two'), true);
   await S().restoreHistory(id, S().files[0].history.at(-2).id);assert.ok((await bytesOf(S().files[0].modifiedBlob)).includes('ORIGINAL'), 'the original can be restored without the file');
@@ -200,7 +243,7 @@ test('Forged and runaway metadata is read in bounded time and stays cleanable', 
 });
 test('Randomly damaged images never hang, and cleaning them either works or reports an error', async () => {
   let seed = 7;const random = (limit) => (seed = (seed * 48271) % 2147483647) % limit;
-  const samples = [[await bytesOf(jpegWith(exifSegment(tiff([[0x010f, 2, ascii('Sony')]], [[0x9286, 7, Buffer.from('UNICODE\0a')]], GPS)), xmpSegment(`${AI_SOURCE}<dc:title>T</dc:title>`))), 'image/jpeg'], [await bytesOf(pngWith(textChunk('parameters', 'Steps: 2, Sampler: E'))), 'image/png'], [webp, 'image/webp']];
+  const samples = [[await bytesOf(jpegWith(exifSegment(tiff([[0x010f, 2, ascii('Sony')]], [[0x9286, 7, Buffer.from('UNICODE\0a')]], GPS)), xmpSegment(`${AI_SOURCE}<dc:title>T</dc:title>`))), 'image/jpeg'], [await bytesOf(pngWith(textChunk('parameters', 'Steps: 2, Sampler: E'))), 'image/png'], [webp, 'image/webp'], [await bytesOf(heif([['exif', tiff([[0x010f, 2, ascii('Sony')]], [], GPS)], ['xmp', xmp(AI_SOURCE)]], { version: 1, base: true, split: 2 })), 'image/heic']];
   for (let round = 0; round < 240; round++) {
     const [source, type] = samples[round % samples.length], bytes = Buffer.from(source);for (let hit = 0; hit <= random(4); hit++) bytes[4 + random(bytes.length - 4)] = random(256);
     const blob = blobOf(random(5) ? bytes : bytes.subarray(0, 20 + random(bytes.length - 20)), type), started = Date.now();
