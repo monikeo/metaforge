@@ -63,7 +63,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [macos, ipad]
+        # The iPad simulator often does not start, tap or type, on blank pages too. It only runs when this workflow is started by hand.
+        target: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos","ipad"]' || '["macos"]') }}
     concurrency:
       group: safari-macos15-${{ matrix.target }}-${{ github.ref }}
       cancel-in-progress: true
