@@ -69,8 +69,9 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
   if(isIPad&&touchPointer){
    await driver.executeAsyncScript(function(element,done){element.scrollIntoView({block:'center',inline:'center',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(done))},element);
    const finger=new Pointer('ipad-finger',Pointer.Type.TOUCH);
-   // Keep the release at the down coordinate with older iOS runtimes (WebKit 317834@main).
-   await driver.actions({async:true}).insert(finger,finger.move({origin:element,duration:100}),finger.press(0,1,1,0.5)).pause(100,finger).insert(finger,finger.release(),finger.move({origin:element,duration:0})).perform();
+   // The simulator of iPadOS 26.2 never lifts a finger that is released by an action, nor after a click. It does when the driver releases everything.
+   await driver.actions({async:true}).insert(finger,finger.move({origin:element,duration:100}),finger.press(0,1,1,0.5)).perform();
+   await driver.actions().clear();
   }else await element.click();
  };
  const click=async selector=>tap(await css(selector));
