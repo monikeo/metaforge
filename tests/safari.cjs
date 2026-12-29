@@ -40,6 +40,8 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
  const heading=text=>visible(By.xpath(`//*[self::h1 or self::h2 or self::h3][normalize-space(.)=${JSON.stringify(text)}]`));
  const fill=async(selector,value)=>{
   const element=await css(selector);
+  // With one command per key, Safari can delete the whole word it suggests an ending for. Any text area is affected, on a blank page too.
+  await driver.executeScript('arguments[0].setAttribute("writingsuggestions","false")',element);
   // No modifier keys: a Command key that SafariDriver fails to release would turn every following letter into a shortcut.
   if(await element.getProperty('value')){
    await driver.executeScript('arguments[0].focus();arguments[0].select()',element);

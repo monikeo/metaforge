@@ -331,7 +331,11 @@ const persistedStorage: PersistStorage<Partial<MetaForgeState>> = {
   getItem: (name) => {
     try { const value = localStorage.getItem(name); return value ? JSON.parse(value) : null; } catch { return null; }
   },
-  setItem: (name, value) => { try { localStorage.setItem(name, JSON.stringify(value)); } catch { /* The current session still works when storage is unavailable. */ } },
+  setItem: (name, value) => {
+    // Something can change before the saved settings are loaded, such as the workspace of a link. The defaults must not replace them.
+    if (!useMetaForgeStore.persist.hasHydrated()) return;
+    try { localStorage.setItem(name, JSON.stringify(value)); } catch { /* The current session still works when storage is unavailable. */ }
+  },
   removeItem: (name) => { try { localStorage.removeItem(name); } catch { /* Storage may be disabled. */ } }
 };
 let operationQueue: Promise<unknown> = Promise.resolve();
