@@ -18,7 +18,10 @@
     "build/**",
     "next-env.d.ts",
     ".browser-cache/**",
-    ".tools/**"
+    ".tools/**",
+    "desktop/dist/**",
+    "desktop/gen/**",
+    "release/**"
   ],
   "rules": {
     "no-array-constructor": "error",

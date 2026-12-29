@@ -17,10 +17,16 @@
     "test:apple": "node tests/apple-devices.cjs",
     "test:android": "node tests/android-devices.cjs",
     "test:safari": "node tests/safari.cjs",
-    "test:gemini-live": "node tests/gemini-live.cjs"
+    "test:gemini-live": "node tests/gemini-live.cjs",
+    "test:engine": "node scripts/native.cjs cargo test --manifest-path engine/Cargo.toml && node scripts/native.cjs cargo test --manifest-path desktop/Cargo.toml && node tests/engine-parity.cjs",
+    "test:desktop": "node tests/desktop-app.cjs",
+    "test:installer": "node tests/desktop-installer.cjs",
+    "desktop:dev": "node scripts/desktop.cjs dev",
+    "desktop:build": "node scripts/desktop.cjs build"
   },
   "dependencies": {
     "@google/genai": "^2.25.0",
+    "@tauri-apps/api": "2.13.0",
     "clsx": "^2.1.1",
     "exifr": "^7.1.3",
     "file-saver": "^2.0.5",
@@ -35,6 +41,7 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
+    "@tauri-apps/cli": "2.13.1",
     "@types/file-saver": "^2.0.7",
     "@types/node": "^20",
     "@types/react": "^19",
