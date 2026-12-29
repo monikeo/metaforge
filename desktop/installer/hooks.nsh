@@ -48,9 +48,10 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  ; The folder of the old installation. Without the app it is of no use.
+  ; The folder and the language of the old installation. Without the app they are of no use.
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "${MANUPRODUCTKEY}" ""
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
   ${EndIf}
