@@ -21,6 +21,7 @@
     "test:engine": "node scripts/native.cjs cargo test --manifest-path engine/Cargo.toml && node scripts/native.cjs cargo test --manifest-path desktop/Cargo.toml && node tests/engine-parity.cjs",
     "test:desktop": "node tests/desktop-app.cjs",
     "test:installer": "node tests/desktop-installer.cjs",
+    "test:update": "node tests/desktop-update.cjs",
     "desktop:dev": "node scripts/desktop.cjs dev",
     "desktop:build": "node scripts/desktop.cjs build",
     "desktop:release": "node scripts/release.cjs"

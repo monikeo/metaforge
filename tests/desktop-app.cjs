@@ -12,12 +12,13 @@ const { spawn, spawnSync } = require('node:child_process');
 const JSZip = require('jszip');
 const { chromium } = require('playwright');
 const { env: native } = require('../scripts/native.cjs');
+const { wait, until, powershell, answerDialog, appData } = require('./desktop-helpers.cjs');
 
 const folder = path.resolve(process.argv[2] || path.join(native.CARGO_TARGET_DIR, 'release'));
 const app = path.join(folder, 'MetaForge.exe'), cli = path.join(folder, 'metaforge-cli.exe');
 const only = process.env.ONLY || '', port = 9333;
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'metaforge-desktop-'));
-const settings = path.join(process.env.LOCALAPPDATA, 'com.metaforge.desktop', 'cleaning-options.json');
+const settings = path.join(appData, 'cleaning-options.json'), updates = path.join(appData, 'updates.json');
 
 const jpg = fs.readFileSync(path.join(__dirname, 'fixtures', 'image.jpg'));
 const comment = Buffer.from('Generated with DALL-E 3');
@@ -32,36 +33,6 @@ const disk = (files) => {
 };
 const zipOf = async (files) => { const zip = new JSZip(); for (const [name, data] of Object.entries(files)) zip.file(name, data); return zip.generateAsync({ type: 'nodebuffer' }); };
 const list = (root) => fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)).replaceAll('\\', '/')).sort();
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (what, test, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(50)) { const value = await test(); if (value) return value; } throw new Error(`Timed out: ${what}`); };
-const powershell = (script) => {
-  const { stdout, stderr } = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
-  return `${stdout}${stderr}`.trim();
-};
-/** The texts of the dialog box that a process shows, after pressing its button with the given name. */
-const answerDialog = (pid, button, seconds = 20) => powershell(`
-  [Console]::OutputEncoding = [Text.Encoding]::UTF8
-  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-  Add-Type -Namespace Native -Name Window -MemberDefinition '
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string title);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);'
-  for ($i = 0; $i -lt ${seconds * 5}; $i++) {
-    # Every dialog box of Windows has this window type.
-    for ($window = [IntPtr]::Zero; ($window = [Native.Window]::FindWindowEx([IntPtr]::Zero, $window, '#32770', [NullString]::Value)) -ne [IntPtr]::Zero;) {
-      $owner = 0; [void][Native.Window]::GetWindowThreadProcessId($window, [ref]$owner)
-      if ($owner -ne ${pid} -or -not [Native.Window]::IsWindowVisible($window)) { continue }
-      $parts = [Windows.Automation.AutomationElement]::FromHandle($window).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
-      $button = $parts | Where-Object { $_.Current.Name -eq '${button}' -and $_.Current.NativeWindowHandle } | Select-Object -First 1
-      if (-not $button) { continue }
-      $parts | ForEach-Object { $_.Current.Name }
-      [void][Native.Window]::PostMessage([IntPtr]$button.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK
-      exit
-    }
-    Start-Sleep -Milliseconds 200
-  }
-  'no dialog'`);
 
 const checks = [];
 const check = (name, run) => { if (name.includes(only)) checks.push([name, run]); };
@@ -92,7 +63,8 @@ inApp('window: the page has no way to the disk, the shell or other servers', asy
       unknown: await attempt(() => invoke('clean', { job: 900, items: [4000], output: null, options: {}, onStep: '__CHANNEL__:1' })),
       window: await attempt(() => invoke('plugin:window|create', { options: { label: 'other', url: 'https://example.com' } })),
       event: await attempt(() => invoke('plugin:webview|create_webview_window', { options: { label: 'other' } })),
-      path: await attempt(() => invoke('plugin:path|resolve_directory', { directory: 1 }))
+      path: await attempt(() => invoke('plugin:path|resolve_directory', { directory: 1 })),
+      update: await attempt(() => invoke('plugin:updater|check'))
     };
   });
   assert.match(tried.unknown, /not known any more/);
@@ -289,6 +261,7 @@ check('command line: cleans, reports and explains itself', async () => {
   const failed = run('clean', path.join(root, 'bad.jpg')); assert.equal(failed.status, 1); assert.match(failed.stdout, /left out: bad\.jpg - Truncated JPEG packet\. Left out of the cleaned copy\./);
   for (const wrong of [['clean'], ['clean', 'x', '--level', 'most'], ['clean', path.join(root, 'missing.jpg')], ['clean', path.join(root, 'in'), '--unknown'], ['paint']]) assert.equal(run(...wrong).status, 2, wrong.join(' '));
   assert.match(run('--help').stdout, /metaforge-cli clean/);
+  assert.equal(run('--version').stdout.trim(), `metaforge-cli ${require('../package.json').version}`);
 });
 
 (async () => {
@@ -299,9 +272,11 @@ check('command line: cleans, reports and explains itself', async () => {
     try { const note = await run(); console.log(`PASS ${name}${note ? ` (${note})` : ''} [${((Date.now() - started) / 1000).toFixed(1)} s]`); }
     catch (error) { failed++; console.log(`FAIL ${name}\n${String(error?.stack ?? error).split('\n').slice(0, 12).join('\n')}`); }
   };
-  const kept = fs.existsSync(settings) ? fs.readFileSync(settings) : null;
+  const kept = [settings, updates].map((file) => [file, fs.existsSync(file) ? fs.readFileSync(file) : null]);
   let child;
   try {
+    // This test is not about updates, so it does not have to contact GitHub.
+    fs.mkdirSync(appData, { recursive: true }); fs.writeFileSync(updates, JSON.stringify({ automatic: false }));
     if (appChecks.length) {
       child = spawn(app, [], { stdio: 'ignore', env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: path.join(work, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
       const browser = await until('the window opens', () => chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => null));
@@ -316,7 +291,7 @@ check('command line: cleans, reports and explains itself', async () => {
     for (const [name, run] of checks) await perform(name, run);
   } finally {
     if (child && child.exitCode === null) { child.kill(); await wait(800); }
-    if (kept) fs.writeFileSync(settings, kept); else fs.rmSync(settings, { force: true });
+    for (const [file, content] of kept) if (content) fs.writeFileSync(file, content); else fs.rmSync(file, { force: true });
     try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { console.log(`Could not delete ${work}`); }
   }
   console.log(`${appChecks.length + checks.length - failed} of ${appChecks.length + checks.length} checks passed`);
