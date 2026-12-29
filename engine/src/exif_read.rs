@@ -97,6 +97,8 @@ struct TiffReader<'a> {
     /// Bytes that values may still use.
     left: usize,
     with_xmp: bool,
+    /// Tag, position and size of the XMP, IPTC and ICC blocks in the main directory.
+    embedded: Vec<(u16, usize, usize)>,
 }
 impl TiffReader<'_> {
     fn take(&mut self, size: usize) -> Read<()> {
@@ -125,7 +127,9 @@ impl TiffReader<'_> {
         // Blocks inside a directory are bytes, whatever type the writer gave them. Photoshop stores IPTC as whole numbers.
         if block == Block::Main && matches!(tag, XMP | IPTC | ICC) && size > 0 {
             self.take(size)?;
-            return Ok(Value::Bytes(view.bytes(offset, size)?.into()));
+            let bytes = view.bytes(offset, size)?;
+            self.embedded.push((tag, offset, size));
+            return Ok(Value::Bytes(bytes.into()));
         }
         if offset > view.len {
             return Err(Damaged);
@@ -183,19 +187,27 @@ fn degrees(coordinate: &Value, reference: Option<&Value>) -> Option<Value> {
         Value::Arr(items) => items.clone(),
         Value::Numbers(numbers) => numbers.iter().take(4).map(|number| Value::Num(*number)).collect(),
         Value::Bytes(bytes) => bytes.iter().take(4).map(|byte| Value::Num(f64::from(*byte))).collect(),
+        Value::Str(text) => text.chars().take(4).map(|character| Value::Str(character.into())).collect(),
         _ => return None,
     };
-    parts.push(reference.cloned().unwrap_or(Value::Undefined));
+    parts.push(match reference {
+        // Lists count as text here: JavaScript joins them before it adds or divides.
+        Some(list @ (Value::Bytes(_) | Value::Numbers(_) | Value::Arr(_))) => Value::Str(list.to_text()),
+        reference => reference.cloned().unwrap_or(Value::Undefined),
+    });
     let number = |index: usize| match parts.get(index) {
         Some(Value::Num(value)) => *value,
         Some(Value::Str(text)) => text_number(text),
         _ => f64::NAN,
     };
+    let opposite = matches!(parts.get(3).and_then(Value::as_str), Some("S" | "W"));
+    // Text is joined instead of added, as JavaScript does.
     if let Value::Str(text) = &parts[0] {
-        return Some(Value::Str(format!("{text}NaNNaN")));
+        let joined = format!("{text}{}{}", number_text(number(1) / 60.0), number_text(number(2) / 3600.0));
+        return Some(if opposite { Value::Num(-text_number(&joined)) } else { Value::Str(joined) });
     }
     let value = number(0) + number(1) / 60.0 + number(2) / 3600.0;
-    Some(Value::Num(if matches!(parts.get(3).and_then(Value::as_str), Some("S" | "W")) { -value } else { value }))
+    Some(Value::Num(if opposite { -value } else { value }))
 }
 
 /// Reads a TIFF structure. XMP inside it is returned as "xmp" when `with_xmp` is set, and skipped otherwise.
@@ -208,7 +220,7 @@ pub fn read_tiff(data: &[u8], with_xmp: bool) -> Blocks {
 }
 fn tiff(data: &[u8], with_xmp: bool, blocks: &mut Blocks) -> Read<()> {
     let view = View { little: data.starts_with(b"II"), ..View::new(data) };
-    let mut reader = TiffReader { view, left: MAX_VALUES, with_xmp };
+    let mut reader = TiffReader { view, left: MAX_VALUES, with_xmp, embedded: Vec::new() };
     let main_offset = view.u32(4)?;
     if main_offset < 8 {
         return Err(Damaged);
@@ -216,23 +228,25 @@ fn tiff(data: &[u8], with_xmp: bool, blocks: &mut Blocks) -> Read<()> {
     let mut main = Directory::new();
     reader.directory(main_offset, Block::Main, &mut main)?;
 
+    // The last block counts. A record that is longer than its block is read on from the file, as the web engine does.
     let embedded = |tag: u16| match main.get(&tag) {
-        Some(Value::Bytes(bytes)) => Ok(Some(bytes.clone())),
+        Some(Value::Bytes(bytes)) if !bytes.is_empty() => Ok(reader.embedded.iter().rfind(|(other, ..)| *other == tag).map(|(_, offset, size)| View { little: false, ..view.part(*offset, *size) })),
+        // Entries without data. What they count as depends on their type.
+        Some(Value::Bytes(_) | Value::Arr(_)) => Ok(Some(View::new(&[]))),
         Some(Value::Numbers(_)) => Err(Damaged),
-        Some(Value::Arr(_)) => Ok(Some([].into())),
         _ => Ok(None),
     };
     let (xmp, iptc_block, icc_block) = (embedded(XMP)?, embedded(IPTC)?, embedded(ICC)?);
     if let Some(xmp) = xmp {
-        blocks.output.set("xmp", utf8(&xmp));
+        blocks.output.set("xmp", utf8(xmp.bytes(0, xmp.len)?));
     }
     let mut add = |name: &str, result: Option<Read<Object>>| match result {
         Some(Ok(object)) => blocks.output.set(name, object),
         Some(Err(Damaged)) => blocks.failed = true,
         None => {}
     };
-    add("iptc", iptc_block.map(|bytes| iptc(View::new(&bytes))));
-    add("icc", icc_block.map(|bytes| icc(View::new(&bytes))));
+    add("iptc", iptc_block.map(iptc));
+    add("icc", icc_block.map(icc));
 
     let pointer = |directory: &Directory, tag: u16| directory.get(&tag).filter(|value| !value.is_missing()).cloned();
     let (mut exif, mut gps, mut interop, mut thumbnail) = (Directory::new(), Directory::new(), Directory::new(), Directory::new());

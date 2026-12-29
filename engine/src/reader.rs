@@ -13,7 +13,7 @@ use crate::jpeg::{APP0, APP2, APP13, EOI, Jpeg, packet};
 use crate::pattern::any_case;
 use crate::privacy::{Privacy, analyze_privacy};
 use crate::provenance::{Provenance, Region, RegionKind, is_prompt_key, scan_provenance};
-use crate::text::{inflate, latin1, length, slice, trim, utf8};
+use crate::text::{binary_text, inflate, latin1, length, slice, trim, utf8};
 use crate::tiff::{Exif, Ifd, tiff_block};
 use crate::value::{Object, Value, parse_json, text_number, to_json};
 use crate::writer::{MIRRORED_FIELDS, read_snapshot};
@@ -56,7 +56,12 @@ fn decode_comment(value: &Value, little: bool) -> Value {
         }
         Value::Bytes(bytes) => bytes.to_vec(),
         Value::Arr(items) if items.iter().all(|item| matches!(item, Value::Num(number) if number.fract() == 0.0)) => {
-            items.iter().map(|item| if let Value::Num(number) = item { *number as i64 as u8 } else { 0 }).collect()
+            let numbers: Vec<i64> = items.iter().map(|item| if let Value::Num(number) = item { *number as i64 } else { 0 }).collect();
+            // The character code is compared as text, so larger numbers cannot be part of one.
+            if numbers.iter().take(8).any(|number| number & 0xffff > 255) {
+                return value.clone();
+            }
+            numbers.into_iter().map(|number| number as u8).collect()
         }
         _ => return value.clone(),
     };
@@ -346,7 +351,10 @@ pub fn scan_image(image: &Image) -> Scan {
         && let Some(block) = native.as_deref().and_then(|native| Exif::read(native).ok())
         && let Some(comment) = block.directory(Ifd::Exif).get(0x9286)
     {
-        let decoded = decode_comment(&Value::Bytes(comment.bytes.as_ref().into()), block.little);
+        let decoded = match decode_comment(&Value::Bytes(comment.bytes.as_ref().into()), block.little) {
+            Value::Bytes(bytes) => Value::Str(binary_text(&bytes)),
+            decoded => decoded,
+        };
         if raw.get("userComment").is_some_and(|comment| !matches!(comment, Value::Undefined)) {
             raw.set("userComment", decoded.clone());
         }

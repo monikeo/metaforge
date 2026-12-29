@@ -261,16 +261,6 @@ pub static EXIF_TAGS: &[(&str, u16)] = &[
     ("SubjectDistance", 37382), ("SubjectDistanceRange", 41996), ("SubjectLocation", 41492), ("UserComment", 37510), ("WhiteBalance", 41987),
 ];
 
-/// Tag numbers of the GPS directory, by name.
-pub static GPS_TAGS: &[(&str, u16)] = &[
-    ("GPSAltitude", 6), ("GPSAltitudeRef", 5), ("GPSAreaInformation", 28), ("GPSDOP", 11), ("GPSDateStamp", 29), ("GPSDestBearing", 24),
-    ("GPSDestBearingRef", 23), ("GPSDestDistance", 26), ("GPSDestDistanceRef", 25), ("GPSDestLatitude", 20), ("GPSDestLatitudeRef", 19),
-    ("GPSDestLongitude", 22), ("GPSDestLongitudeRef", 21), ("GPSDifferential", 30), ("GPSHPositioningError", 31), ("GPSImgDirection", 17),
-    ("GPSImgDirectionRef", 16), ("GPSLatitude", 2), ("GPSLatitudeRef", 1), ("GPSLongitude", 4), ("GPSLongitudeRef", 3), ("GPSMapDatum", 18),
-    ("GPSMeasureMode", 10), ("GPSProcessingMethod", 27), ("GPSSatellites", 8), ("GPSSpeed", 13), ("GPSSpeedRef", 12), ("GPSStatus", 9),
-    ("GPSTimeStamp", 7), ("GPSTrack", 15), ("GPSTrackRef", 14), ("GPSVersionID", 0),
-];
-
 /// TIFF value types of known tags in the main and thumbnail directories.
 pub static IMAGE_TYPES: &[(u16, u16)] = &[
     (11, 2), (254, 4), (255, 3), (256, 4), (257, 4), (258, 3), (259, 3), (262, 3), (263, 3), (264, 3), (265, 3), (266, 3), (269, 2), (270, 2), (271, 2),

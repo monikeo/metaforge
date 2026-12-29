@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 crc32fast = "1"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 indexmap = "2"
 memchr = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }

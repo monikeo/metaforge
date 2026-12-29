@@ -33,7 +33,6 @@ ${[
     table('ICC_TAG_NAMES', 'Names of colour profile tags, by signature.', '(&str, &str)', [...exifr.tagKeys.get('icc')].filter(([tag]) => typeof tag === 'string').sort(byText).map(([tag, name]) => `(${quote(tag)}, ${quote(name)})`)),
     table('IMAGE_TAGS', 'Tag numbers of the main directory, by name. Used for writing.', '(&str, u16)', numbers('ImageIFD')),
     table('EXIF_TAGS', 'Tag numbers of the EXIF directory, by name.', '(&str, u16)', numbers('ExifIFD')),
-    table('GPS_TAGS', 'Tag numbers of the GPS directory, by name.', '(&str, u16)', numbers('GPSIFD')),
     table('IMAGE_TYPES', 'TIFF value types of known tags in the main and thumbnail directories.', '(u16, u16)', types('Image')),
     table('EXIF_TYPES', 'TIFF value types of known tags in the EXIF directory.', '(u16, u16)', types('Exif')),
     table('GPS_TYPES', 'TIFF value types of known tags in the GPS directory.', '(u16, u16)', types('GPS')),
