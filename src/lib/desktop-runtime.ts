@@ -1,9 +1,11 @@
 import { hasKey, rememberOptions, SAVED_KEY, setBusy } from './desktop';
 import { useMetaForgeStore } from './store';
+import { useUpdates } from './updates';
 
 /** Keeps the desktop app informed about what this window shows. Runs once the saved settings are loaded. */
 export function startDesktop(): () => void {
   void hasKey().then((saved) => { if (saved) useMetaForgeStore.setState({ geminiApiKey: SAVED_KEY }); });
+  void useUpdates.getState().start().catch(() => { /* A failed search for updates is no reason to interrupt anyone. */ });
 
   let knownOptions = '', knownBusy = false;
   const sync = () => {

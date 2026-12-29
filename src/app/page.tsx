@@ -17,6 +17,7 @@ import SeoPreviewCard from '@/components/SEO/SeoPreviewCard';
 import SitemapExport from '@/components/SEO/SitemapExport';
 import AppSidebar from '@/components/Navigation/AppSidebar';
 import CommandPalette from '@/components/CommandPalette';
+import { UpdateDialog } from '@/components/Updates';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import DashboardView from '@/components/Dashboard/DashboardView';
 import MetadataCompareView from '@/components/Compare/MetadataCompareView';
@@ -136,6 +137,7 @@ export default function MetaForgeStudio() {
       <Header />
       <CommandPalette />
       <AISettingsModal />
+      <UpdateDialog />
 
       {/* Keyboard Shortcuts Helper Modal (Bottom Sheet on mobile, modal on desktop) */}
       {showKeyboardHelp && (

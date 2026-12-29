@@ -67,6 +67,20 @@ export const rememberOptions = (options: ZipCleanOptions) => call<void>('remembe
 /** Closing the window asks first while something would be lost. */
 export const setBusy = (busy: boolean) => call<void>('set_busy', { busy });
 
+/** `found` is a newer version on GitHub, with its changes as plain text. */
+export interface UpdateStatus { version: string; canUpdate: boolean; automatic: boolean; found: { version: string; notes: string } | null }
+export const updateStatus = () => call<UpdateStatus>('update_status');
+/** Without `asked`, GitHub is only contacted once a day at most, and not at all when the user turned that off. */
+export const checkForUpdates = (asked: boolean) => call<UpdateStatus>('check_for_updates', { asked });
+export const setAutomaticUpdates = (automatic: boolean) => call<void>('set_automatic_updates', { automatic });
+/** Downloads and installs the version that was found, which ends the app. Returns when the user would rather keep it open. */
+export async function installUpdate(onStep: (step: { done: number; total: number | null }) => void): Promise<void> {
+  const { Channel } = await import('@tauri-apps/api/core');
+  const steps = new Channel<{ done: number; total: number | null }>();
+  steps.onmessage = onStep;
+  await call('install_update', { onStep: steps });
+}
+
 /** Stands for a key in Windows Credential Manager. The key itself never comes back to the page. */
 export const SAVED_KEY = 'saved-in-windows';
 export const hasKey = () => call<boolean>('has_key');

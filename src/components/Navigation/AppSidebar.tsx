@@ -10,6 +10,7 @@ import { QUEUE_LIMITS, useMetaForge } from '@/lib/store';
 import { formatBytes } from '@/lib/format';
 import { AppView } from '@/lib/types';
 import { workspaceHref } from '@/lib/navigation';
+import { useUpdates } from '@/lib/updates';
 import { 
   LayoutDashboard, 
   Layers, 
@@ -23,8 +24,11 @@ import {
   Menu,
   X,
   ChevronLeft,
-  ScanEye
+  ScanEye,
+  CircleArrowUp
 } from 'lucide-react';
+
+const isDesktop = process.env.NEXT_PUBLIC_DESKTOP === '1';
 
 export default function AppSidebar() {
   const pathname = usePathname();
@@ -35,6 +39,7 @@ export default function AppSidebar() {
   const queueBytes = files.reduce((total, file) => total + file.originalBlob.size, 0);
   const queueUsed = Math.min(100, Math.round((queueBytes / QUEUE_LIMITS.bytes) * 100));
   const [isTabletCollapsed, setIsTabletCollapsed] = useState(true);
+  const newVersion = useUpdates((state) => state.status?.found?.version), openUpdates = useUpdates((state) => state.openDialog);
 
   const aiFlagged = files.filter((file) => file.aiProvenance.status !== 'CLEAN').length;
   const navItems: { id: AppView; label: string; icon: any; count?: number }[] = [
@@ -176,6 +181,24 @@ export default function AppSidebar() {
             </div>
             <ChevronRight className={`w-3.5 h-3.5 text-neutral-600 ${isTabletCollapsed ? 'hidden 2xl:inline' : 'inline'}`} />
           </Link>
+
+          {isDesktop && (
+            <button
+              type="button"
+              onClick={openUpdates}
+              title={newVersion ? `App Updates: version ${newVersion} is available` : 'App Updates'}
+              className={`flex items-center px-2.5 py-2 rounded-xl text-xs font-semibold text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900 transition ${isTabletCollapsed ? '2xl:justify-between justify-center' : 'justify-between'}`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span className="relative shrink-0">
+                  <CircleArrowUp className={`w-4 h-4 ${newVersion ? 'text-purple-400' : 'text-neutral-400'}`} />
+                  {newVersion && <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-purple-500" />}
+                </span>
+                <span className={`truncate ${isTabletCollapsed ? 'hidden 2xl:inline' : 'inline'}`}>App Updates</span>
+              </span>
+              {newVersion && <span className={`font-mono text-[10px] text-purple-300 ${isTabletCollapsed ? 'hidden 2xl:inline' : 'inline'}`}>{newVersion}</span>}
+            </button>
+          )}
         </nav>
 
         {/* Sidebar Footer Info */}
@@ -348,6 +371,17 @@ export default function AppSidebar() {
                 <span className="font-semibold text-white">Feature Guides</span>
                 <span className="text-[10px] text-neutral-400">Step-by-step tutorials</span>
               </Link>
+
+              {isDesktop && (
+                <button
+                  onClick={() => { setIsMobileMoreOpen(false); openUpdates(); }}
+                  className="p-3.5 rounded-2xl bg-neutral-950 border border-neutral-800 text-left flex flex-col gap-1.5 touch-target"
+                >
+                  <CircleArrowUp className="w-5 h-5 text-purple-400" />
+                  <span className="font-semibold text-white">App Updates</span>
+                  <span className="text-[10px] text-neutral-400">{newVersion ? `Version ${newVersion} is available` : 'Installed and newest version'}</span>
+                </button>
+              )}
             </div>
           </div>
         </ModalOverlay>
