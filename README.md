@@ -1,8 +1,17 @@
 # MetaForge
 
-Image metadata inspection, editing, privacy cleaning, and SEO tools built with Next.js 16, React 19, and TypeScript. The existing dark workstation adapts to desktop, tablet, and mobile screens.
+Image metadata inspection, editing, privacy cleaning, and SEO tools. MetaForge runs in the browser and as a Windows app; both show the same interface and follow the same cleaning rules.
 
-## Run
+| Folder | Contents |
+| --- | --- |
+| `src/` | The interface and the web engine (Next.js 16, React 19, TypeScript) |
+| `engine/` | The native engine (Rust): reads, cleans and checks images, ZIP archives and folders |
+| `desktop/` | The Windows app (Tauri 2) with its right-click menu, command line and installer |
+| `tests/` | Tests for both versions, and a comparison of the two engines |
+| `scripts/` | Build commands for the native parts |
+| `release/` | Finished installers. Created by the build and ignored by Git |
+
+## Run the web version
 
 Use Node.js 22.12 or newer. CI uses Node.js 24.
 
@@ -12,6 +21,38 @@ npm run dev
 ```
 
 No environment variables or backend image service are required. Configure an optional Gemini key in AI Settings. Do not put private credentials in `NEXT_PUBLIC_` variables: those values are shipped to browsers.
+
+## Windows app
+
+The app has everything the web version has, and also works on files where they are:
+
+- **Folders, ZIPs and photos on this PC:** on the *AI Label Remover* page, drop them or choose them. Cleaned copies are saved next to the originals (`photos-clean.zip`, `Holiday-clean`, `photo-clean.jpg`; several loose photos go into a folder named `Cleaned`) or in a folder you choose. Originals are never changed and existing files are never overwritten. Folders can have any size; ZIP archives up to 4 GB and 60,000 files, 256 MB per image.
+- **Right-click menu:** *Clean with MetaForge* on folders, ZIPs and images, without opening the window. It uses the cleaning level that was last chosen in the app. On Windows 11 the entry is under *Show more options*.
+- **Command line:** `metaforge-cli clean <files, folders or ZIPs>` and `metaforge-cli scan <images>` in the installation folder; `--help` lists the options.
+- **HEIC, AVIF, TIFF:** converted to PNG with the codecs of Windows when they have to change. HEIC needs *HEIF Image Extensions* and *HEVC Video Extensions* from the Microsoft Store, AVIF needs *AV1 Video Extension*; the app says so when one is missing.
+- **Gemini key:** kept in Windows Credential Manager, encrypted for your Windows account. The page cannot read it back.
+
+Images in the list (inspecting, tags, SEO, exports) are still handled by the web engine, with its limits.
+
+### Build it
+
+Needs Windows 10 or 11, Node.js, [Rust](https://rustup.rs) with the `x86_64-pc-windows-gnu` toolchain, and a [WinLibs](https://winlibs.com) GCC unpacked to `winlibs\mingw64` in the build folder. That folder is `D:\metaforge-build`, or `.metaforge-build` in your user folder without a D: drive; `METAFORGE_BUILD_DIR` changes it. It holds the compiler, downloaded packages and several GB of build output, so it must stay outside the project.
+
+```sh
+npm run desktop:build   # interface, app and installer; the installer ends up in release/
+npm run desktop:dev     # the app with live reload of the interface
+npm run test:engine     # tests of the native parts, and a comparison of both engines byte by byte
+npm run test:desktop    # drives the built app: window, dropped files, right-click mode, command line
+npm run test:installer  # installs it into a temporary folder, runs the same tests, and uninstalls it
+```
+
+The installer needs no administrator rights and installs for the current user only. It is not signed, so Windows SmartScreen warns when it was downloaded from the internet. A desktop build replaces the web build in `.next`; run `npm run build` again before `npm start`.
+
+### How it is built
+
+- The page never gets a path or access to the disk. Dropped or chosen files are handed to the app by WebView2, and the page only receives a number for each of them.
+- The window can only show the app's own pages, and its policy (`desktop/tauri.conf.json`) blocks every connection. Only the native side talks to Gemini, when you ask for an analysis.
+- A result is written under a temporary name, checked, and renamed when it is complete. Cancelling or closing the app leaves nothing unfinished behind.
 
 ## Verification
 
@@ -47,6 +88,8 @@ For an online development smoke check, point `BASE_URL` at the dev server and se
 The full dependency audit, including development tools, is clear. Oxlint replaces the vulnerable ESLint dependency chain. The migrated configuration preserves 78 supported rules, including React Hooks, React Compiler, Next.js and accessibility checks. `test:lint` verifies that invalid hooks, blocking scripts and invalid ARIA attributes are still rejected. Lint warnings fail the check. The migration omitted deprecated/obsolete ESLint bookkeeping rules and the unavailable Next.js relative-location-assignment rule; this app uses validated workspace navigation helpers instead.
 
 Development and production builds use Webpack because Turbopack repeatedly failed to launch its CSS worker on the audited Windows host. Fonts are local, so builds do not need Google Fonts access.
+
+`engine/` follows the rules of `src/lib` exactly. When one of them changes, change the other too: `node tests/engine-parity.cjs` runs both on the same images, ZIP archives and damaged files, and compares every finding and every byte written.
 
 ## Working with images
 
