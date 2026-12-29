@@ -71,10 +71,21 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
  const tap=async element=>{
   if(isIPad&&touchPointer){
    await driver.executeAsyncScript(function(element,done){element.scrollIntoView({block:'center',inline:'center',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(done))},element);
-   const finger=new Pointer('ipad-finger',Pointer.Type.TOUCH);
    // The simulator of iPadOS 26.2 never lifts a finger that is released by an action, nor after a click. It does when the driver releases everything.
-   await driver.actions({async:true}).insert(finger,finger.move({origin:element,duration:100}),finger.press(0,1,1,0.5)).perform();
-   await driver.actions().clear();
+   // On a slow machine that can come too late for a tap. No click has arrived then, so tapping again is safe.
+   for(let attempt=1;attempt<4;attempt++){
+    await driver.executeScript(function(){
+     if(!window.__qaTap){window.__qaTap={};for(const type of ['pointerdown','pointerup','click'])addEventListener(type,()=>{window.__qaTap[type]=performance.now()},true)}
+     for(const type of Object.keys(window.__qaTap))delete window.__qaTap[type];
+    });
+    const finger=new Pointer('ipad-finger',Pointer.Type.TOUCH);
+    await driver.actions({async:true}).insert(finger,finger.move({origin:element,duration:100}),finger.press(0,1,1,0.5)).perform();
+    await driver.actions().clear();
+    // A page that was left by the tap no longer knows about it.
+    const seen=()=>driver.executeScript('const tap=window.__qaTap;return !tap?"left":tap.click?"click":"finger down for "+Math.round(tap.pointerup-tap.pointerdown)+" ms"');
+    if(await driver.wait(async()=>['left','click'].includes(await seen()),1500).catch(()=>false))return;
+    console.warn('No click after tap '+attempt+': '+await seen());
+   }
   }else await element.click();
  };
  const click=async selector=>tap(await css(selector));
