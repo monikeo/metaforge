@@ -8,7 +8,7 @@ Image metadata inspection, editing, privacy cleaning, and SEO tools. MetaForge r
 | `engine/` | The native engine (Rust): reads, cleans and checks images, ZIP archives and folders |
 | `desktop/` | The Windows app (Tauri 2) with its right-click menu, command line and installer |
 | `tests/` | Tests for both versions, and a comparison of the two engines |
-| `scripts/` | Build commands for the native parts |
+| `scripts/` | Commands that build the native parts and publish a version |
 | `release/` | Finished installers. Created by the build and ignored by Git |
 
 ## Run the web version
@@ -31,6 +31,7 @@ The app has everything the web version has, and also works on files where they a
 - **Command line:** `metaforge-cli clean <files, folders or ZIPs>` and `metaforge-cli scan <images>` in the installation folder; `--help` lists the options.
 - **HEIC, AVIF, TIFF:** converted to PNG with the codecs of Windows when they have to change. HEIC needs *HEIF Image Extensions* and *HEVC Video Extensions* from the Microsoft Store, AVIF needs *AV1 Video Extension*; the app says so when one is missing.
 - **Gemini key:** kept in Windows Credential Manager, encrypted for your Windows account. The page cannot read it back.
+- **Updates:** at start, once a day at most, the app asks GitHub whether there is a new version, and shows its number and changes. It is installed only when you click *Update and restart*. Settings, the Gemini key and the right-click menu stay. *App Updates* in the sidebar shows the installed version, checks at once, and turns the daily check off. See [what the check sends](#updates).
 
 Images in the list (inspecting, tags, SEO, exports) are still handled by the web engine, with its limits.
 
@@ -44,6 +45,7 @@ npm run desktop:dev     # the app with live reload of the interface
 npm run test:engine     # tests of the native parts, and a comparison of both engines byte by byte
 npm run test:desktop    # drives the built app: window, dropped files, right-click mode, command line
 npm run test:installer  # installs it into a temporary folder, runs the same tests, and uninstalls it
+npm run test:update     # builds two test versions and lets the older one update itself from a server on this PC
 ```
 
 The installer needs no administrator rights and installs for the current user only. It is not signed, so Windows SmartScreen warns when it was downloaded from the internet. A desktop build replaces the web build in `.next`; run `npm run build` again before `npm start`.
@@ -51,8 +53,41 @@ The installer needs no administrator rights and installs for the current user on
 ### How it is built
 
 - The page never gets a path or access to the disk. Dropped or chosen files are handed to the app by WebView2, and the page only receives a number for each of them.
-- The window can only show the app's own pages, and its policy (`desktop/tauri.conf.json`) blocks every connection. Only the native side talks to Gemini, when you ask for an analysis.
+- The window can only show the app's own pages, and its policy (`desktop/tauri.conf.json`) blocks every connection. Only the native side uses the network: for Gemini, when you ask for an analysis, and for updates.
 - A result is written under a temporary name, checked, and renamed when it is complete. Cancelling or closing the app leaves nothing unfinished behind.
+
+### Updates
+
+- The app reads one file, `latest.json` of the newest [release](https://github.com/monikeo/metaforge/releases). The request contains no information about you, your files, or the installed version. GitHub sees your internet address, like any website. Without a connection nothing happens.
+- Every installer is signed for its version. The app refuses one with a missing or wrong signature, one that was signed for another version, and any version that is not newer.
+- An update waits while the right-click menu or the command line is cleaning. When images are loaded or a job is running in the window, the app asks first.
+- A copy that did not come from the installer, such as a build of your own, never checks. Version 0.1.0 is the first one with this function, so it has to be installed by hand.
+
+### Publish a version
+
+Once, before the first release, create the key that signs updates. Choose a password when it asks for one:
+
+```powershell
+npx tauri signer generate --write-keys "$HOME\.tauri\metaforge.key"
+```
+
+Put the content of `metaforge.key.pub` into `desktop/tauri.conf.json` as `pubkey`. The other file, `metaforge.key`, is the private key. It must never get into the project, a chat or a log. Keep a copy of it and its password in a safe place that is not on this PC: **without them, installed apps can never be updated again**, and everyone would have to install a new version by hand. Whoever has both can send programs to all users.
+
+For every version:
+
+1. Raise the version, for example with `npm version 0.2.0 --no-git-tag-version`. `package.json` is the only place that sets it.
+2. Describe the changes in `CHANGELOG.md` under `## 0.2.0`. Installed apps show this text.
+3. Merge both into `main` on GitHub, and pull.
+
+Then this one command publishes it:
+
+```sh
+npm run desktop:release
+```
+
+It asks for the password of the key, checks that the project is the newest state of `main`, builds and tests the app, signs the installer, and checks the signature like an installed app does. After you typed the version to confirm, it creates the tag and the release with the installer and `latest.json`. It needs the [GitHub command line](https://cli.github.com), signed in with `gh auth login`. `npm run desktop:release -- --prepare` does the same without publishing. `METAFORGE_UPDATE_KEY` sets another place for the private key.
+
+A published version cannot be taken back from those who installed it. Fix a bad one with a higher version.
 
 ## Verification
 
