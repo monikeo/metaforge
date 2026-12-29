@@ -233,6 +233,7 @@ check('ZIP cleaning: the report and repeated downloads match the cleaned files',
   const contents = await JSZip.loadAsync(first.bytes, { checkCRC32: true }), kept = Object.keys(contents.files).filter((name) => !contents.files[name].dir).sort();
   assert.deepEqual(kept, ['x/=1+1.jpg', 'x/ok.jpg']); assert.deepEqual(await contents.file('x/ok.jpg').async('nodebuffer'), jpg);
   const report = parseCsv((await save(() => page.getByRole('button', { name: /^Download the report for/ }).click())).bytes.toString('utf8').replace(/^\uFEFF/, ''));
+  assert.equal(report.flat().filter((cell) => cell.endsWith('. Left out of the cleaned copy.') && !cell.includes('..')).length, 1, JSON.stringify(report));
   assert.ok(report.length >= 4); assert.equal(report.flat().some((cell) => /^[=+@-]/.test(cell)), false);
   const again = await save(() => page.locator('#main-content').getByRole('button', { name: 'Download', exact: true }).first().click()); assert.deepEqual(again.bytes, first.bytes);
   await page.getByRole('button', { name: /^Forget / }).click(); await page.getByRole('button', { name: /^Download the report for/ }).waitFor({ state: 'detached' });

@@ -334,10 +334,12 @@ fn unchanged(path: &str, mut result: FileResult) -> Output {
     Output { write: Some((Content::Same, path.into())), result, nested: Vec::new() }
 }
 
-/// Cleans an image once. The written bytes are parsed again, so this checks exactly what is saved.
+/// Cleans an image once. The written bytes are parsed again, so this checks exactly what is saved. Problems have no full stop,
+/// because the notes continue the sentence.
 fn clean_once(image: &Image, scanned: &Scan, level: Level, keep_attribution: bool, convert: &dyn Convert) -> Result<(Vec<u8>, Format), String> {
-    let bytes = remove_ai(image, &scanned.raw, level, keep_attribution, convert)?;
-    let after = scan(&bytes)?;
+    let unfinished = |problem: String| problem.strip_suffix('.').map(str::to_string).unwrap_or(problem);
+    let bytes = remove_ai(image, &scanned.raw, level, keep_attribution, convert).map_err(unfinished)?;
+    let after = scan(&bytes).map_err(unfinished)?;
     match cleaning_problem(&after, level) {
         None => Ok((bytes, after.format)),
         Some(problem) => Err(problem),
@@ -371,7 +373,7 @@ fn clean_image(bytes: &[u8], path: &str, label: &str, job: &Job) -> Output {
     }
     let (cleaned, format) = match attempt {
         Ok(cleaned) => cleaned,
-        Err(problem) => return left_out(FileResult { outcome: Outcome::Failed, note: Some(format!("{problem}. Left out of the cleaned archive.")), ..base }),
+        Err(problem) => return left_out(FileResult { outcome: Outcome::Failed, note: Some(format!("{problem}. Left out of the cleaned copy.")), ..base }),
     };
     let mut output = path.to_string();
     if format != scanned.format {
