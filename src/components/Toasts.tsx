@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useMetaForge } from '@/lib/store';
+import { UpdateNotice } from '@/components/Updates';
 import { CheckCircle2, AlertTriangle, AlertCircle, Info, X } from 'lucide-react';
 
 export default function Toasts() {
@@ -10,6 +11,7 @@ export default function Toasts() {
   return (
     // The region is always present: screen readers only announce what is added to a region they already know.
     <div role="region" aria-label="Notifications" aria-live="polite" className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:bottom-4 right-3 md:right-4 toast-stack z-[60] flex flex-col gap-2 w-[calc(100%-1.5rem)] max-w-sm pointer-events-none">
+      <UpdateNotice />
       {toasts.map((toast) => {
         let Icon = CheckCircle2;
         let colorClasses = 'border-emerald-500/30 bg-emerald-950/90 text-emerald-200';

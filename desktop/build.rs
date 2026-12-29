@@ -3,8 +3,12 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=app.manifest");
     leave_out_default_manifest();
+    set_version();
     // Every command needs a permission in capabilities/main.json before a page can call it.
-    const COMMANDS: &[&str] = &["picked", "choose_folder", "clean", "cancel", "show_in_folder", "remember_options", "set_busy", "has_key", "save_key", "analyze"];
+    const COMMANDS: &[&str] = &[
+        "picked", "choose_folder", "clean", "cancel", "show_in_folder", "remember_options", "set_busy", "has_key", "save_key", "analyze",
+        "update_status", "check_for_updates", "set_automatic_updates", "install_update",
+    ];
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS))
         .windows_attributes(tauri_build::WindowsAttributes::new().app_manifest(include_str!("app.manifest")));
@@ -12,6 +16,13 @@ fn main() {
         eprintln!("{error:#}");
         std::process::exit(1);
     }
+}
+
+/// The app gets its version from package.json, through tauri.conf.json. This gives metaforge-cli the same one.
+fn set_version() {
+    println!("cargo:rerun-if-changed=../package.json");
+    let package: serde_json::Value = std::fs::read("../package.json").ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    println!("cargo:rustc-env=METAFORGE_VERSION={}", package["version"].as_str().expect("package.json has a version"));
 }
 
 /// GCC links a manifest of its own into every program. Windows would then find two and use either of them. GCC looks for the

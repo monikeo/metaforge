@@ -4,6 +4,7 @@ import ModalOverlay from '@/components/ModalOverlay';
 
 import React, { useState, useEffect } from 'react';
 import { useMetaForge } from '@/lib/store';
+import { useUpdates } from '@/lib/updates';
 import {
   Search,
   Layers,
@@ -22,8 +23,11 @@ import {
   Sparkles,
   ScanEye,
   Eraser,
-  FileArchive
+  FileArchive,
+  CircleArrowUp
 } from 'lucide-react';
+
+const isDesktop = process.env.NEXT_PUBLIC_DESKTOP === '1';
 
 export default function CommandPalette() {
   const {
@@ -173,7 +177,14 @@ export default function CommandPalette() {
       category: 'Settings',
       icon: Settings2,
       action: () => setIsAiSettingsOpen(true)
-    }
+    },
+    ...(isDesktop ? [{
+      id: 'cmd-updates',
+      title: 'Check for App Updates',
+      category: 'Settings',
+      icon: CircleArrowUp,
+      action: () => useUpdates.getState().openDialog()
+    }] : [])
   ];
 
   // Image search results

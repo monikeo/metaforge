@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use metaforge_engine::value::object_json;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
@@ -16,6 +16,7 @@ use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWi
 
 use crate::jobs::{Settings, plan, run};
 use crate::picked::{Item, Picked, listen};
+use crate::update::{Status, Updates};
 use crate::{gemini, shell};
 
 const WINDOW: &str = "main";
@@ -26,10 +27,23 @@ struct Running {
     /// True while closing the window would lose something.
     busy: AtomicBool,
     asking: AtomicBool,
+    /// True once an installer is about to replace the app. No job may start any more.
+    ending: AtomicBool,
 }
 impl Running {
     fn jobs(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Cancels every job and waits until they have deleted what is not finished. Returns false when one takes too long.
+    fn stop_jobs(&self) -> bool {
+        self.jobs().values().for_each(|cancel| cancel.store(true, Ordering::Relaxed));
+        for _ in 0..100 {
+            if self.jobs().is_empty() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
     }
 }
 #[derive(Clone, Serialize)]
@@ -62,7 +76,12 @@ async fn clean(app: AppHandle, job: u32, items: Vec<u32>, output: Option<u32>, o
     let output = output.map(|id| known.get(id)).transpose()?;
     let works = plan(sources);
     let cancel = Arc::new(AtomicBool::new(false));
-    app.state::<Running>().jobs().insert(job, cancel.clone());
+    let running = app.state::<Running>();
+    running.jobs().insert(job, cancel.clone());
+    if running.ending.load(Ordering::SeqCst) {
+        running.jobs().remove(&job);
+        return Err("MetaForge is about to restart with the new version.".into());
+    }
     let started = Instant::now();
     let shown = AtomicU64::new(0);
     let result = background(move || {
@@ -78,7 +97,7 @@ async fn clean(app: AppHandle, job: u32, items: Vec<u32>, output: Option<u32>, o
         .map_err(|stop| stop.to_string())
     })
     .await;
-    app.state::<Running>().jobs().remove(&job);
+    running.jobs().remove(&job);
     let done = result??;
     let saved = done.path.map(|path| known.add(path));
     let saved = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
@@ -121,34 +140,81 @@ async fn analyze(model: String, prompt: String, mime_type: String, image: String
     background(move || gemini::analyze(&model, &prompt, &mime_type, &image)).await?
 }
 
+#[tauri::command]
+fn update_status(app: AppHandle) -> Status {
+    app.state::<Updates>().status(&app)
+}
+/// `asked` is false for the check at every start, which is skipped unless it is due.
+#[tauri::command]
+async fn check_for_updates(app: AppHandle, asked: bool) -> Result<Status, String> {
+    let updates = app.state::<Updates>();
+    updates.check(&app, asked).await?;
+    Ok(updates.status(&app))
+}
+#[tauri::command]
+fn set_automatic_updates(updates: State<Updates>, automatic: bool) -> Result<(), String> {
+    updates.set_automatic(automatic)
+}
+#[derive(Clone, Serialize)]
+struct Loaded {
+    done: u64,
+    total: Option<u64>,
+}
+/// Installs the version that was found, which ends the app. Returns only when the user would rather keep it open for now.
+#[tauri::command]
+async fn install_update(window: WebviewWindow, on_step: Channel<Loaded>) -> Result<(), String> {
+    let mut shown = Instant::now();
+    window.state::<Updates>().download(move |done, total| {
+        if shown.elapsed() >= Duration::from_millis(100) || Some(done) == total {
+            shown = Instant::now();
+            let _ = on_step.send(Loaded { done, total });
+        }
+    }).await?;
+    background(move || {
+        let running = window.state::<Running>();
+        // Asked only now, because the user could go on working during the download.
+        let is_busy = running.busy.load(Ordering::Relaxed) || !running.jobs().is_empty();
+        if is_busy && !may_lose_work(&window, "Close MetaForge and install the update?", "Install") {
+            return Ok(());
+        }
+        running.ending.store(true, Ordering::SeqCst);
+        let result = if shell::is_also_running() {
+            Err("MetaForge is still cleaning files from the right-click menu or the command line. Try again when that is finished and its summary is closed.".into())
+        } else if !running.stop_jobs() {
+            Err("A job could not be stopped. Try again in a moment.".into())
+        } else {
+            window.state::<Updates>().install()
+        };
+        running.ending.store(false, Ordering::SeqCst);
+        result
+    })
+    .await?
+}
+
 /// Only the pages of the app itself may be shown in the window.
 fn is_own_page(url: &Url) -> bool {
     matches!(url.host_str(), Some("tauri.localhost")) || (cfg!(debug_assertions) && url.host_str() == Some("localhost")) || url.as_str() == "about:blank"
 }
-fn ask_before_closing(window: WebviewWindow) {
-    if window.state::<Running>().asking.swap(true, Ordering::Relaxed) {
-        return;
+/// Asks before something is lost and waits for the answer. While the question is already on the screen, the answer is no.
+fn may_lose_work(window: &WebviewWindow, question: &str, yes: &str) -> bool {
+    let running = window.state::<Running>();
+    if running.asking.swap(true, Ordering::Relaxed) {
+        return false;
     }
+    let answer = MessageDialog::new()
+        .set_title(question)
+        .set_description("The images in the list and any job that is running will be lost. Your original files are not affected.")
+        .set_level(MessageLevel::Warning)
+        .set_buttons(MessageButtons::OkCancelCustom(yes.into(), "Keep open".into()))
+        .set_parent(window)
+        .show();
+    running.asking.store(false, Ordering::Relaxed);
+    answer == MessageDialogResult::Custom(yes.into())
+}
+fn ask_before_closing(window: WebviewWindow) {
     std::thread::spawn(move || {
-        const CLOSE: &str = "Close";
-        let answer = MessageDialog::new()
-            .set_title("Close MetaForge?")
-            .set_description("The images in the list and any job that is running will be lost. Your original files are not affected.")
-            .set_level(MessageLevel::Warning)
-            .set_buttons(MessageButtons::OkCancelCustom(CLOSE.into(), "Keep open".into()))
-            .set_parent(&window)
-            .show();
-        let running = window.state::<Running>();
-        running.asking.store(false, Ordering::Relaxed);
-        if answer == MessageDialogResult::Custom(CLOSE.into()) {
-            // Jobs stop first, so they can delete what is not finished.
-            running.jobs().values().for_each(|cancel| cancel.store(true, Ordering::Relaxed));
-            for _ in 0..100 {
-                if running.jobs().is_empty() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
+        if may_lose_work(&window, "Close MetaForge?", "Close") {
+            window.state::<Running>().stop_jobs();
             let _ = window.destroy();
         }
     });
@@ -163,10 +229,12 @@ pub fn open() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Picked::default())
         .manage(Running::default())
-        .invoke_handler(tauri::generate_handler![picked, choose_folder, clean, cancel, show_in_folder, remember_options, set_busy, has_key, save_key, analyze])
+        .invoke_handler(tauri::generate_handler![picked, choose_folder, clean, cancel, show_in_folder, remember_options, set_busy, has_key, save_key, analyze, update_status, check_for_updates, set_automatic_updates, install_update])
         .setup(|app| {
+            app.manage(Updates::load(app.handle()));
             let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::default())
                 .title("MetaForge")
                 .inner_size(1320.0, 860.0)

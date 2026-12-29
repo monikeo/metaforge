@@ -2,7 +2,7 @@
 name = "metaforge-desktop"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.92"
 description = "MetaForge for Windows: the web interface with the native engine."
 publish = false
 default-run = "MetaForge"
@@ -20,6 +20,7 @@ name = "metaforge-cli"
 path = "src/cli.rs"
 
 [build-dependencies]
+serde_json = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -29,6 +30,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "=2.13.1", features = [] }
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls"] }
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
@@ -39,6 +41,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Threading",
   "Win32_System_Variant",
   "Win32_UI_Shell",
