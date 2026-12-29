@@ -22,6 +22,7 @@ import {
 import BatchActionsModal from './Batch/BatchActionsModal';
 import ConfirmDialog from './ConfirmDialog';
 import Thumbnail from './Thumbnail';
+import VirtualList from './VirtualList';
 
 const FORMAT_OPTIONS: [string, string][] = [['image/jpeg', 'JPEG'], ['image/png', 'PNG'], ['image/webp', 'WebP'], ['image/avif', 'AVIF'], ['image/heic', 'HEIC'], ['image/tiff', 'TIFF'], ['image/gif', 'GIF']];
 
@@ -40,7 +41,7 @@ const GalleryRow = memo(function GalleryRow({ file, isActive, isSelected, onOpen
       tabIndex={0}
       onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(file.id); } }}
       onClick={() => onOpen(file.id)}
-      className={`group relative flex items-center gap-2.5 p-2 rounded-xl border transition cursor-pointer select-none shrink-0 [content-visibility:auto] [contain-intrinsic-size:auto_5rem] ${
+      className={`group relative flex items-center gap-2.5 p-2 rounded-xl border transition cursor-pointer select-none ${
         isActive
           ? 'bg-neutral-800/90 border-purple-500 shadow-md'
           : 'bg-neutral-900/60 border-neutral-800 hover:bg-neutral-850 hover:border-neutral-700'
@@ -327,17 +328,20 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
             </button>
           </div>
         )}
-        {filteredFiles.map((file) => (
-          <GalleryRow
-            key={file.id}
-            file={file}
-            isActive={file.id === activeFileId}
-            isSelected={selected.has(file.id)}
-            onOpen={setActiveFile}
-            onToggle={toggleSelectFile}
-            onRemove={requestRemoval}
-          />
-        ))}
+        {filteredFiles.length > 0 && (
+          <VirtualList items={filteredFiles} estimate={80} label="Images in the queue">
+            {(file) => (
+              <GalleryRow
+                file={file}
+                isActive={file.id === activeFileId}
+                isSelected={selected.has(file.id)}
+                onOpen={setActiveFile}
+                onToggle={toggleSelectFile}
+                onRemove={requestRemoval}
+              />
+            )}
+          </VirtualList>
+        )}
       </div>
 
       {/* Batch Actions Modal */}

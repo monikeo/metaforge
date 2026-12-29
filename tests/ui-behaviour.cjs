@@ -127,6 +127,23 @@ const pngWithText = Buffer.concat([png.subarray(0, afterHeader), chunk('tEXt', B
       for (const [own, other] of [[a, b], [b, a]]) assert.deepEqual(await own.evaluate((node) => [...node.options].filter((option) => option.disabled).map((option) => option.value)), [await other.inputValue()]);
     });
 
+    await check('a long list draws only the rows near the visible part, and all of them can be reached', async () => {
+      const long = await context.newPage(); long.setDefaultTimeout(8000);
+      try {
+        await long.goto(base); await long.locator('input[aria-label="Choose image files"]').first().setInputFiles(Array.from({ length: 200 }, (_, index) => ({ name: `n${index}.jpg`, mimeType: 'image/jpeg', buffer: fixture('image.jpg') })));
+        await long.getByText('Queue (200)').first().waitFor({ timeout: 30000 });
+        const list = long.getByRole('list', { name: 'Images in the queue' }).filter({ visible: true }), look = () => list.evaluate((node) => { const rows = [...node.querySelectorAll('[data-row]')].map((row) => ({ at: Number(row.getAttribute('aria-posinset')), of: row.getAttribute('aria-setsize'), box: row.getBoundingClientRect() })); return { count: rows.length, first: rows[0].at, last: rows.at(-1).at, of: rows[0].of, overlap: rows.some((row, index) => index && row.at === rows[index - 1].at + 1 && Math.abs(row.box.top - rows[index - 1].box.bottom - 8) > 1) }; });
+        const top = await look(); assert.ok(top.count < 60, `${top.count} of 200 rows are drawn`); assert.deepEqual([top.first, top.of, top.overlap], [1, '200', false]);
+        await list.locator('[role="group"]').first().focus();
+        await list.evaluate((node) => { node.parentElement.scrollTop = node.parentElement.scrollHeight; }); await long.waitForFunction(() => [...document.querySelectorAll('[aria-posinset="200"]')].some((row) => row.getClientRects().length));
+        const end = await look(); assert.equal(end.last, 200); assert.ok(end.count < 60); assert.equal(await long.evaluate(() => document.activeElement?.closest('[data-row]')?.getAttribute('aria-posinset')), '1', 'the focused row stays');
+        await long.keyboard.press('Tab'); assert.equal(await long.evaluate(() => document.activeElement?.closest('[data-row]')?.getAttribute('aria-posinset')), '1', 'Tab continues inside the focused row');
+        await list.evaluate((node) => { node.parentElement.scrollTop = 0; }); await list.locator('[aria-posinset="6"]').waitFor();
+        for (let press = 0; press < 90; press++) await long.keyboard.press('Tab');
+        const reached = Number(await long.evaluate(() => document.activeElement?.closest('[data-row]')?.getAttribute('aria-posinset'))); assert.ok(reached > 25, `Tab reached row ${reached}`);
+      } finally { await long.close(); }
+    });
+
     await check('notifications are announced from a region that was there before them', async () => {
       const region = page.getByRole('region', { name: 'Notifications' });
       await page.waitForFunction(() => !document.querySelector('[aria-label="Notifications"] h4'), null, { timeout: 15000 });

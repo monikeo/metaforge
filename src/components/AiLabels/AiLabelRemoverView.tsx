@@ -5,6 +5,7 @@ import { useMetaForge } from '@/lib/store';
 import type { AiCleanLevel, AiSignalKind, MetaFile } from '@/lib/types';
 import Dropzone from '@/components/Dropzone';
 import Thumbnail from '@/components/Thumbnail';
+import VirtualList from '@/components/VirtualList';
 import ZipCleanerPanel from '@/components/AiLabels/ZipCleanerPanel';
 import {
   ScanEye,
@@ -220,10 +221,9 @@ export default function AiLabelRemoverView() {
               {visible.length === 0 ? (
                 <p className="py-8 text-center text-xs text-neutral-400">{filter === 'needs' ? 'No image carries AI labels or AI metadata.' : 'No images in this group.'}</p>
               ) : (
-                <ul className="flex flex-col gap-2">
-                  {visible.map((file) => (
+                <VirtualList items={visible} estimate={74} label="Images">
+                  {(file) => (
                     <ImageRow
-                      key={file.id}
                       file={file}
                       expanded={expandedId === file.id}
                       onToggle={toggleExpanded}
@@ -232,8 +232,8 @@ export default function AiLabelRemoverView() {
                       onOpen={openInStudio}
                       disabled={isProcessing}
                     />
-                  ))}
-                </ul>
+                  )}
+                </VirtualList>
               )}
               <div className="pt-1">
                 <Dropzone />
@@ -267,7 +267,7 @@ const ImageRow = memo(function ImageRow({ file, expanded, onToggle, onRemove, on
   const kinds = [...new Set(report.signals.map((signal) => signal.kind))];
   const detailsId = `ai-signals-${file.id}`;
   return (
-    <li className="rounded-xl border border-neutral-800 bg-neutral-950/50 [content-visibility:auto] [contain-intrinsic-size:auto_4.5rem]">
+    <div className="rounded-xl border border-neutral-800 bg-neutral-950/50">
       <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 p-2.5">
         <button type="button" onClick={() => onOpen(file.id)} title={`Open ${file.name} in the Studio`} className="w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-black border border-neutral-800">
           <Thumbnail file={file} />
@@ -342,7 +342,7 @@ const ImageRow = memo(function ImageRow({ file, expanded, onToggle, onRemove, on
           ))}
         </ul>
       )}
-    </li>
+    </div>
   );
 });
 

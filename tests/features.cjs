@@ -157,15 +157,15 @@ check('batch edit and rename change every selected file', async ({ page, add, sa
   assert.ok((await zip.file('metaforge_export/trip-001.jpg').async('nodebuffer')).includes('Alex Batch')); assert.deepEqual(await zip.file('metaforge_export/c.jpg').async('nodebuffer'), jpg, 'unselected files are untouched');
 });
 
-check('imports and batch jobs can be cancelled midway, and the list stays usable', async ({ page, names, save, toast }) => {
+check('imports and batch jobs can be cancelled midway, and the list stays usable', async ({ page, save, toast }) => {
   // Presses Cancel as soon as a few files are done, without a round trip to the test.
   const cancelAfter = (pattern) => page.evaluate((source) => { const done = new RegExp(source); const timer = setInterval(() => { const button = [...document.querySelectorAll('header button')].find((item) => /cancel/i.test(item.getAttribute('aria-label') ?? item.textContent)); if (button && done.test(document.querySelector('header').innerText)) { clearInterval(timer); button.click(); } }, 5); }, pattern);
   const files = Array.from({ length: 120 }, (_, index) => image(`n${index}.jpg`, Buffer.concat([withSegments(aiComment), Buffer.alloc(200000)])));
   await cancelAfter('.'); await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files); await toast('Import Cancelled');
-  await page.waitForTimeout(500); const kept = (await names()).length; assert.ok(kept < 120, `${kept} of 120 images were added after cancelling`);
-  await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files.slice(kept)); await page.waitForFunction(() => document.querySelectorAll('[role="group"][aria-label*="."]').length === 120, null, { timeout: 60000 });
+  await page.waitForTimeout(500); const kept = Number((await page.getByText(/^Queue \(\d+\)$/).first().textContent()).match(/\d+/)[0]); assert.ok(kept < 120, `${kept} of 120 images were added after cancelling`);
+  await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files.slice(kept)); await page.getByText('Queue (120)').first().waitFor({ timeout: 60000 });
   await cancelAfter('.'); await page.keyboard.press('Control+k'); await page.getByRole('dialog', { name: 'Command menu' }).getByRole('option', { name: /Remove AI Labels/ }).click(); await toast(/cancelled$/);
-  assert.equal((await names()).length, 120);
+  await page.getByText('Queue (120)').first().waitFor();
   const zip = await JSZip.loadAsync((await save(() => page.getByRole('button', { name: /^Export ZIP/ }).click())).bytes, { checkCRC32: true }), exported = await Promise.all(entries(zip).map((name) => zip.file(`metaforge_export/${name}`).async('nodebuffer')));
   const labelled = exported.filter((bytes) => bytes.includes('DALL-E')).length; assert.equal(exported.length, 120); assert.ok(labelled > 0, 'the job stopped midway'); assert.ok(exported.every((bytes) => bytes.length > 200000 || !bytes.includes('DALL-E')), 'no file is half written');
   return `${kept} imported before cancelling, ${120 - labelled} cleaned before cancelling`;
@@ -255,8 +255,8 @@ check('keyboard: / and Ctrl+K open the menu, ? opens help, Ctrl+Enter saves a ta
       // Nothing may leave the device. Only the app itself is ever contacted. Kaspersky adds its own script to every page on PCs that run it.
       page.on('request', (request) => { if (!/^https?:\/\/[\w.-]+\.kaspersky-labs\.com\//.test(request.url()) && !/^(blob|data):/.test(request.url()) && new URL(request.url()).origin !== new URL(base).origin) outside.push(request.url()); });
       page.setDefaultTimeout(12000);
-      // The page is ready for files once it listens for drops. On a busy computer that can be after the load event.
-      await page.addInitScript(() => { const listen = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (type, ...rest) { if (type === 'drop') window.__listening = true; return listen.call(this, type, ...rest); }; });
+      // The page is ready for files once the app listens for drops on the window. React listens earlier, on its own root, and that can be a second before the app does.
+      await page.addInitScript(() => { const listen = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (type, ...rest) { if (type === 'drop' && this === window) window.__listening = true; return listen.call(this, type, ...rest); }; });
       const tools = {
         page, downloads,
         add: async (files) => { await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files); await page.getByText(/Files Imported|Import|ZIP/).first().waitFor(); },
