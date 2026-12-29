@@ -71,7 +71,7 @@ export default function BatchJobsView() {
           <button
             disabled={isProcessing || files.length === 0}
             onClick={() => { void exportAllZip(); }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition touch-target sm:min-h-0 sm:min-w-0 cursor-pointer shadow-md"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-550 text-white transition touch-target sm:min-h-0 sm:min-w-0 cursor-pointer shadow-md"
           >
             <Download className="w-3.5 h-3.5" />
             Batch ZIP Export

@@ -83,7 +83,7 @@ export default function AISettingsModal() {
                 href="https://aistudio.google.com/app/apikey" 
                 target="_blank" 
                 rel="noreferrer"
-                className="text-xs text-purple-400 hover:text-purple-300 flex items-center gap-1 hover:underline min-h-[36px] sm:min-h-0"
+                className="text-xs text-purple-400 hover:text-purple-300 flex items-center gap-1 hover:underline min-h-[36px] sm:min-h-6"
               >
                 Get a free key
                 <ExternalLink className="w-3 h-3" />
@@ -157,7 +157,7 @@ export default function AISettingsModal() {
             <button
               type="button"
               onClick={handleSave}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white shadow-lg transition flex items-center justify-center gap-1.5 touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-550 text-white shadow-lg transition flex items-center justify-center gap-1.5 touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               Save Configuration

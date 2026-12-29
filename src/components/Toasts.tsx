@@ -7,10 +7,9 @@ import { CheckCircle2, AlertTriangle, AlertCircle, Info, X } from 'lucide-react'
 export default function Toasts() {
   const { toasts, removeToast } = useMetaForge('toasts', 'removeToast');
 
-  if (!toasts.length) return null;
-
   return (
-    <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:bottom-4 right-3 md:right-4 toast-stack z-[60] flex flex-col gap-2 w-[calc(100%-1.5rem)] max-w-sm pointer-events-none">
+    // The region is always present: screen readers only announce what is added to a region they already know.
+    <div role="region" aria-label="Notifications" aria-live="polite" className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] md:bottom-4 right-3 md:right-4 toast-stack z-[60] flex flex-col gap-2 w-[calc(100%-1.5rem)] max-w-sm pointer-events-none">
       {toasts.map((toast) => {
         let Icon = CheckCircle2;
         let colorClasses = 'border-emerald-500/30 bg-emerald-950/90 text-emerald-200';
@@ -34,7 +33,7 @@ export default function Toasts() {
           <div
             key={toast.id}
             className={`pointer-events-none flex items-start gap-2.5 p-3.5 rounded-2xl border shadow-2xl backdrop-blur-md transition-all animate-slide-up ${colorClasses}`}
-            role={toast.type === 'error' ? 'alert' : 'status'}
+            role={toast.type === 'error' ? 'alert' : undefined}
           >
             <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${iconColor}`} />
             <div className="flex-1 min-w-0">
@@ -46,7 +45,7 @@ export default function Toasts() {
             <button
               aria-label="Dismiss notification"
               onClick={() => removeToast(toast.id)}
-              className="pointer-events-auto p-1.5 min-w-6 min-h-6 flex items-center justify-center rounded-lg opacity-70 hover:opacity-100 transition -mr-1.5 -mt-1.5"
+              className="pointer-events-auto p-1.5 min-w-8 min-h-6 flex items-center justify-center rounded-lg opacity-70 hover:opacity-100 transition -mr-1.5 -mt-1.5"
             >
               <X className="w-3.5 h-3.5" />
             </button>

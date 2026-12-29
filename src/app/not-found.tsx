@@ -5,7 +5,7 @@ import BrandMark from '@/components/BrandMark';
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col items-center justify-center p-6 text-center select-none font-sans">
+    <main id="main-content" tabIndex={-1} className="outline-none min-h-screen bg-neutral-950 text-neutral-100 flex flex-col items-center justify-center p-6 text-center select-none font-sans">
       <div className="w-full max-w-md p-6 sm:p-8 rounded-3xl bg-neutral-900 border border-neutral-800 shadow-2xl flex flex-col items-center gap-4">
         <BrandMark className="w-14 h-14" />
 
@@ -27,6 +27,6 @@ export default function NotFound() {
           <span>Return to MetaForge Studio</span>
         </Link>
       </div>
-    </div>
+    </main>
   );
 }

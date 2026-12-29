@@ -29,12 +29,12 @@ export default function Header() {
 
   const {
     files, currentView, setCurrentView, aiEnabled, toggleAI, setIsAiSettingsOpen, stripAllGps, batchSanitizeForSocial,
-    exportAllZip, exportAllMetadataJson, exportMetadataCsv, isProcessing, processingMessage, batchJobs, cancelBatch
+    exportAllZip, exportAllMetadataJson, exportMetadataCsv, isProcessing, isImporting, processingMessage, batchJobs, cancelBatch
   } = useMetaForge('files', 'currentView', 'setCurrentView', 'aiEnabled', 'toggleAI', 'setIsAiSettingsOpen', 'stripAllGps', 'batchSanitizeForSocial',
-    'exportAllZip', 'exportAllMetadataJson', 'exportMetadataCsv', 'isProcessing', 'processingMessage', 'batchJobs', 'cancelBatch');
+    'exportAllZip', 'exportAllMetadataJson', 'exportMetadataCsv', 'isProcessing', 'isImporting', 'processingMessage', 'batchJobs', 'cancelBatch');
 
   const gpsCount = files.filter((f) => f.privacyReport.hasGps).length;
-  const batchRunning = batchJobs.some((job) => job.status === 'RUNNING');
+  const batchRunning = isImporting || batchJobs.some((job) => job.status === 'RUNNING');
 
   return (
     <header className="shrink-0 sticky top-0 z-40 w-full border-b border-neutral-800/80 bg-neutral-950/90 backdrop-blur-md pt-safe">
@@ -99,7 +99,7 @@ export default function Header() {
         {isProcessing ? (
           <div className="absolute top-full left-3 right-3 md:static flex items-center justify-center gap-2 px-3 py-1.5 rounded-full bg-purple-950/60 border border-purple-500/40 text-purple-200 text-xs mx-auto min-w-0">
             <div className="w-2 h-2 shrink-0 rounded-full bg-purple-400 animate-ping" />
-            <span role="status" className="truncate max-w-[180px] sm:max-w-none">{processingMessage || 'Processing in-memory...'}</span>
+            <span role="status" aria-live="off" className="truncate max-w-[180px] sm:max-w-none">{processingMessage || 'Processing in-memory...'}</span>
             {batchRunning && (
               <button
                 type="button"
@@ -164,8 +164,10 @@ export default function Header() {
               <div className="min-[1440px]:hidden flex items-center">
                 <button
                   onClick={() => setMobileQuickActionsOpen(true)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-neutral-900 border border-neutral-800 text-neutral-200 hover:text-white hover:bg-neutral-850 transition touch-target"
+                  className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-neutral-900 border border-neutral-800 text-neutral-200 hover:text-white hover:bg-neutral-850 transition touch-target"
                   title="Open batch actions menu"
+                  aria-label={`Actions for ${files.length} ${files.length === 1 ? 'image' : 'images'}`}
+                  aria-haspopup="dialog"
                 >
                   <Zap className="w-3.5 h-3.5 text-neutral-400" />
                   <span className="hidden sm:inline">Actions</span>
@@ -219,7 +221,7 @@ export default function Header() {
       {/* Mobile/Tablet Quick Actions Sheet */}
       {mobileQuickActionsOpen && (
         <ModalOverlay visibleWhen="(max-width: 1439px)" onClose={() => setMobileQuickActionsOpen(false)} label="Quick actions" className="min-[1440px]:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/80 backdrop-blur-xs p-3 animate-fade-in">
-          <div className="w-full rounded-3xl bg-neutral-900 border border-neutral-800 p-5 flex flex-col gap-4 shadow-2xl pb-safe">
+          <div className="w-full max-h-full overflow-y-auto overscroll-contain rounded-3xl bg-neutral-900 border border-neutral-800 p-5 flex flex-col gap-4 shadow-2xl pb-safe">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 text-neutral-400" />
@@ -231,7 +233,7 @@ export default function Header() {
               <button
                 aria-label="Close quick actions"
                 onClick={() => setMobileQuickActionsOpen(false)}
-                className="p-1 rounded-lg text-neutral-400 hover:text-white"
+                className="p-1 min-w-11 flex items-center justify-center rounded-lg text-neutral-400 hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>

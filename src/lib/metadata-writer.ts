@@ -1,25 +1,15 @@
 import piexif from 'piexifjs';
+import { binaryBytes, blobFromParts, bytesOf, crc32, encodeText, join, latin1, sizeOf, utf8 as text } from './bytes';
 import { encodeCanvas } from './canvas-encoder';
+import { extendedXmpGuid, isExifSegment, isExtendedXmpSegment, isXmpSegment, JPEG, jpegJumbfBoxes, jpegPacket, jpegSegments, jumbfInstance, mentionsCoordinates, renderingSegment, rewriteJpeg, XMP_HEADER } from './jpeg';
+import { firstText, formatExifDate, isExifDateTag, normalizeExifDate, SUPPORTED_FORMATS_LABEL, textList } from './metadata-text';
+import { emptyExif, encodeEntry, isEmptyExif, readExif, readNumber, tiffBlock, writeExif, type ExifBlock, type IfdName, type TiffTypeName } from './tiff';
 
-const encoder = new TextEncoder(), decoder = new TextDecoder();
-const text = (bytes: Uint8Array) => decoder.decode(bytes);
-// exifr translates several tags to names that differ from piexif's dictionary (or collide with another tag).
-const nativeAliases: Record<string, string> = {
-  ISO: 'ISOSpeedRatings', SerialNumber: 'BodySerialNumber', OwnerName: 'CameraOwnerName', LensInfo: 'LensSpecification',
-  ModifyDate: 'DateTime', CreateDate: 'DateTimeDigitized', ExposureCompensation: 'ExposureBiasValue',
-  FocalLengthIn35mmFormat: 'FocalLengthIn35mmFilm', ImageHeight: 'ImageLength', SubfileType: 'NewSubfileType',
-  OldSubfileType: 'SubfileType', DNGLensInfo: 'LensInfo', PrintIM: 'PrintImageMatching', NumberofInks: 'NumberOfInks',
-  'TIFF-EPStandardID': 'TIFFEPStandardID', Thresholding: 'Threshholding'
-};
-const nativeTagName = (key: string) => nativeAliases[key] || key;
-const join = (parts: Uint8Array[]) => {
-  const result = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-  let offset = 0;
-  for (const part of parts) { result.set(part, offset); offset += part.length; }
-  return result;
-};
+export { crc32 } from './bytes';
+export * from './metadata-text';
+
 export interface NativeEdit { section: string; key: string; value?: any; remove?: boolean }
-export const SUPPORTED_FORMATS_LABEL = 'JPEG, PNG, WebP, AVIF, HEIC, TIFF, or GIF';
+
 export function imageFormat(bytes: Uint8Array): string {
   if (bytes[0] === 255 && bytes[1] === 216) return 'image/jpeg';
   if (bytes[0] === 137 && text(bytes.subarray(1, 8)) === 'PNG\r\n\x1a\n') return 'image/png';
@@ -36,7 +26,7 @@ export function imageFormat(bytes: Uint8Array): string {
 export function dataUrlToBlob(dataUrl: string): Blob {
   const [header, data] = dataUrl.split(',');
   if (!data) throw new Error('Invalid image data.');
-  return new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: header.match(/:(.*?);/)?.[1] || 'image/jpeg' });
+  return new Blob([binaryBytes(atob(data)) as Uint8Array<ArrayBuffer>], { type: header.match(/:(.*?);/)?.[1] || 'image/jpeg' });
 }
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -47,50 +37,44 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
+
+// ---------------------------------------------------------------- EXIF
+
 export function ensureExifDicts(exif: piexif.IExifElement): piexif.IExifElement {
   for (const key of ['0th', 'Exif', 'GPS', 'Interop', '1st'] as const) exif[key] ||= {};
   return exif;
 }
+// exifr translates several tags to names that differ from the EXIF dictionary (or collide with another tag).
+const nativeAliases: Record<string, string> = {
+  ISO: 'ISOSpeedRatings', SerialNumber: 'BodySerialNumber', OwnerName: 'CameraOwnerName', LensInfo: 'LensSpecification',
+  ModifyDate: 'DateTime', CreateDate: 'DateTimeDigitized', ExposureCompensation: 'ExposureBiasValue',
+  FocalLengthIn35mmFormat: 'FocalLengthIn35mmFilm', ImageHeight: 'ImageLength', SubfileType: 'NewSubfileType',
+  OldSubfileType: 'SubfileType', DNGLensInfo: 'LensInfo', PrintIM: 'PrintImageMatching', NumberofInks: 'NumberOfInks',
+  'TIFF-EPStandardID': 'TIFFEPStandardID', Thresholding: 'Threshholding'
+};
+/** Tags added to EXIF after the dictionary was written. */
+const NEWER_TAGS: Record<string, [number, TiffTypeName]> = { OffsetTime: [0x9010, 'Ascii'], OffsetTimeOriginal: [0x9011, 'Ascii'], OffsetTimeDigitized: [0x9012, 'Ascii'] };
+const DICTIONARY: Record<IfdName, Record<number, { type: string }>> = { '0th': piexif.TAGS.Image, Exif: piexif.TAGS.Exif, GPS: piexif.TAGS.GPS, Interop: piexif.TAGS.Interop, '1st': piexif.TAGS.Image };
+
 /**
  * EXIF ASCII tags are byte strings. ExifTool, exifr, and current OS viewers decode them as UTF-8,
- * so text is stored as UTF-8 bytes (one byte per character for piexif). Latin-1 bytes would read back as U+FFFD.
+ * so text is stored as UTF-8 bytes (one byte per character here). Latin-1 bytes would read back as U+FFFD.
  */
 export function toSafeExifString(value = ''): string {
   let binary = '';
-  for (const byte of encoder.encode(value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ''))) binary += String.fromCharCode(byte);
+  for (const byte of encodeText(value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ''))) binary += String.fromCharCode(byte);
   return binary;
 }
-
-/** EXIF stores local wall-clock time as "YYYY:MM:DD HH:MM:SS". */
-export function formatExifDate(date: Date): string {
-  const pad = (value: number, width = 2) => String(value).padStart(width, '0');
-  return `${pad(date.getFullYear(), 4)}:${pad(date.getMonth() + 1)}:${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-export const isExifDateTag = (key: string) => /^(DateTime(Original|Digitized)?|CreateDate|ModifyDate)$/i.test(key);
-/** Accepts EXIF, ISO 8601 (with or without a zone), date-only input, and Date objects. */
-export function normalizeExifDate(value: unknown): string {
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) throw new Error('Enter dates as YYYY:MM:DD HH:MM:SS.');
-    return formatExifDate(value);
-  }
-  const input = String(value ?? '').trim().replace(/^"(.*)"$/, '$1').trim();
-  if (/^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}$/.test(input)) return input;
-  const match = input.match(/^(\d{4})[-:/](\d{2})[-:/](\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/i);
-  if (!match) throw new Error('Enter dates as YYYY:MM:DD HH:MM:SS.');
-  if (match[7]) {
-    const instant = new Date(input);
-    if (!Number.isNaN(instant.getTime())) return formatExifDate(instant);
-  }
-  return `${match[1]}:${match[2]}:${match[3]} ${match[4] || '00'}:${match[5] || '00'}:${match[6] || '00'}`;
-}
-/** Encodes text for the EXIF UserComment field, which requires an 8-byte character-code prefix. */
-export function encodeUserComment(value: unknown): string {
+/** Encodes text for the EXIF UserComment field, which requires an 8-byte character-code prefix. UTF-16 follows the byte order of the block. */
+export function encodeUserComment(value: unknown, littleEndian = false): string {
   const input = String(value ?? '');
   if (/^(ASCII\0{3}|UNICODE\0|JIS\0{5}|\0{8})/.test(input)) return input;
   if (/^[\x00-\x7f]*$/.test(input)) return `ASCII\0\0\0${input}`;
   let encoded = 'UNICODE\0';
-  // piexif always writes big-endian TIFF data, so the UTF-16 payload is big-endian too.
-  for (let index = 0; index < input.length; index++) { const unit = input.charCodeAt(index); encoded += String.fromCharCode(unit >> 8, unit & 255); }
+  for (let index = 0; index < input.length; index++) {
+    const unit = input.charCodeAt(index), high = String.fromCharCode(unit >> 8), low = String.fromCharCode(unit & 255);
+    encoded += littleEndian ? low + high : high + low;
+  }
   return encoded;
 }
 const utf16leBytes = (value: string) => {
@@ -98,173 +82,77 @@ const utf16leBytes = (value: string) => {
   for (let index = 0; index < value.length; index++) { const unit = value.charCodeAt(index); bytes.push(unit & 255, unit >> 8); }
   return [...bytes, 0, 0];
 };
-function encodeNativeValue(section: string, tag: number, key: string, value: any): any {
-  const kind = piexif.TAGS[section === '0th' ? 'Image' : section]?.[tag]?.type;
+function encodeNativeValue(kind: string, key: string, value: any, littleEndian: boolean): any {
   if (kind === 'Ascii') return toSafeExifString(isExifDateTag(key) ? normalizeExifDate(value) : String(value ?? ''));
   if (kind === 'Undefined') {
-    if (/^UserComment$/i.test(key)) return encodeUserComment(value);
-    return ArrayBuffer.isView(value) ? String.fromCharCode(...new Uint8Array(value.buffer, value.byteOffset, value.byteLength)) : value;
+    if (/^UserComment$/i.test(key)) return encodeUserComment(value, littleEndian);
+    return ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : value;
   }
   // Windows Explorer XP* tags store UTF-16LE text as BYTE arrays.
   if (kind === 'Byte' && /^XP/.test(key) && typeof value === 'string') return utf16leBytes(value);
   const number = typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : value;
   const rational = (item: unknown) => typeof item === 'number' ? [Math.round(item * 1000000), 1000000] : item;
   if (kind === 'Rational' || kind === 'SRational') {
-    if (typeof number === 'number') return rational(number);
+    // Large values keep an exact denominator of 1, because the fraction has to fit in 32 bits.
+    if (typeof number === 'number') return Math.abs(number) < 2000 ? rational(number) : [Math.round(number), 1];
     if (Array.isArray(number) && number.every((item) => typeof item === 'number')) return number.map(rational);
   }
   if ((kind === 'Byte' || kind === 'Short' || kind === 'Long' || kind === 'SLong') && typeof number === 'number') return Math.round(number);
   return number;
 }
-/** Applies edits in place. Removals clear every IFD that defines the tag; updates target the IFD that holds it. */
-function applyNativeEdits(exif: piexif.IExifElement, edits: NativeEdit[]): void {
+/** Applies edits in place. Removals clear every directory that defines the tag; updates target the one that holds it. */
+function applyNativeEdits(exif: ExifBlock, edits: NativeEdit[]): void {
   for (const edit of edits) {
-    const name = nativeTagName(edit.key);
-    const targets = (edit.section === 'gps' ? [['GPS', piexif.GPSIFD]] : [['Exif', piexif.ExifIFD], ['0th', piexif.ImageIFD]]) as ['GPS' | 'Exif' | '0th', Record<string, number>][];
-    const candidates = targets.map(([section, tags]) => [section, tags[name]] as const).filter(([, tag]) => tag !== undefined);
+    const name = nativeAliases[edit.key] || edit.key, newer = NEWER_TAGS[name];
+    const targets = (edit.section === 'gps' ? [['GPS', piexif.GPSIFD]] : [['Exif', piexif.ExifIFD], ['0th', piexif.ImageIFD]]) as [IfdName, Record<string, number>][];
+    const candidates: [IfdName, number, string][] = newer && edit.section === 'exif' ? [['Exif', newer[0], newer[1]]]
+      : targets.filter(([, tags]) => tags[name] !== undefined).map(([ifd, tags]) => [ifd, tags[name], DICTIONARY[ifd][tags[name]]?.type]);
     if (!candidates.length) continue;
-    if (edit.remove) { for (const [section, tag] of candidates) delete exif[section]![tag]; continue; }
-    const [section, tag] = candidates.find(([ifd, id]) => exif[ifd]?.[id] !== undefined) ?? candidates[0];
-    try { exif[section]![tag] = encodeNativeValue(section, tag, edit.key, edit.value); }
+    if (edit.remove) { for (const [ifd, tag] of candidates) exif.ifds[ifd].delete(tag); continue; }
+    const [ifd, tag, kind] = candidates.find(([section, id]) => exif.ifds[section].has(id)) ?? candidates[0];
+    try { exif.ifds[ifd].set(tag, encodeEntry(kind as TiffTypeName, encodeNativeValue(kind, edit.key, edit.value, exif.littleEndian), exif.littleEndian)); }
     catch (error) { throw new Error(`${edit.key}: ${error instanceof Error ? error.message : 'Invalid value.'}`); }
   }
 }
-const dumpExif = (exif: piexif.IExifElement) => {
-  try { return piexif.dump(exif); }
-  catch { throw new Error('A tag value does not match its EXIF format. Check numbers, dates, and lists, then try again.'); }
-};
-const binaryString = (data: Uint8Array) => {
-  let binary = '';
-  for (let offset = 0; offset < data.length; offset += 8192) binary += String.fromCharCode(...data.subarray(offset, offset + 8192));
-  return binary;
-};
-/** Parses an EXIF payload with or without the JPEG "Exif\0\0" prefix. */
-const loadExifPacket = (data: Uint8Array) => {
-  const binary = binaryString(data);
-  return ensureExifDicts(piexif.load(binary.startsWith('Exif\0\0') ? binary : 'Exif\0\0' + binary));
-};
-// PNG eXIf and WebP EXIF chunks store bare TIFF data without the JPEG "Exif\0\0" prefix.
-const tiffBytes = (exif: piexif.IExifElement) => Uint8Array.from(dumpExif(exif).slice(6), (character) => character.charCodeAt(0));
+/** Clears the GPS directory and the places that can repeat it: MakerNotes, the embedded thumbnail, and tags this app cannot name. */
+export function clearNativeLocation(exif: ExifBlock): void {
+  exif.ifds.GPS.clear();
+  exif.thumbnail = null; exif.ifds['1st'].clear();
+  exif.ifds.Exif.delete(piexif.ExifIFD.MakerNote);
+  for (const [ifd, entries] of Object.entries(exif.ifds)) for (const tag of [...entries.keys()]) if (!(tag in DICTIONARY[ifd as IfdName])) entries.delete(tag);
+}
+const EXIF_HEADER = encodeText('Exif\0\0');
+const exifPacket = (exif: ExifBlock) => join([EXIF_HEADER, writeExif(exif)]);
 
-const isLeadingJpegSegment = (marker: number, data: Uint8Array) => marker === 224 || (marker === 225 && text(data.subarray(0, 6)) === 'Exif\0\0');
-const isMpfSegment = (marker: number, data: Uint8Array) => marker === 226 && text(data.subarray(0, 4)) === 'MPF\0';
-/**
- * Updates a Multi-Picture Format index (CIPA DC-007) after the primary image changed size. `out` holds the new
- * primary image followed by the original secondary images. Entry offsets are relative to the MPF TIFF header.
- * Returns false when the index cannot be read or an entry would no longer point at an image.
- */
-function patchMpfIndex(out: Uint8Array, tiff: number, shift: number, primarySize: number): boolean {
-  if (tiff + 8 > out.length) return false;
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  const littleEndian = out[tiff] === 0x49 && out[tiff + 1] === 0x49;
-  if (!littleEndian && !(out[tiff] === 0x4d && out[tiff + 1] === 0x4d)) return false;
-  const ifd = tiff + view.getUint32(tiff + 4, littleEndian);
-  if (ifd + 2 > out.length) return false;
-  for (let index = 0, count = view.getUint16(ifd, littleEndian); index < count; index++) {
-    const entry = ifd + 2 + index * 12;
-    if (entry + 12 > out.length) return false;
-    if (view.getUint16(entry, littleEndian) !== 0xb002) continue;
-    const images = Math.floor(view.getUint32(entry + 4, littleEndian) / 16), table = tiff + view.getUint32(entry + 8, littleEndian);
-    if (!images || table + images * 16 > out.length) return false;
-    for (let image = 0; image < images; image++) {
-      const record = table + image * 16, offset = view.getUint32(record + 8, littleEndian);
-      // The primary image has offset 0; only its size changes.
-      if (offset === 0) { view.setUint32(record + 4, primarySize, littleEndian); continue; }
-      const moved = offset + shift, position = tiff + moved;
-      if (moved <= 0 || position + 1 >= out.length || out[position] !== 0xff || out[position + 1] !== 0xd8) return false;
-      view.setUint32(record + 8, moved, littleEndian);
-    }
-    return true;
-  }
-  return false;
+// ---------------------------------------------------------------- PNG, WebP and GIF containers
+
+const KNOWN_PNG = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'bKGD', 'hIST', 'pHYs', 'sPLT', 'tIME', 'acTL', 'fcTL', 'fdAT', 'cICP', 'mDCV', 'cLLI', 'eXIf', 'tEXt', 'zTXt', 'iTXt']);
+const RENDERING_PNG = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'acTL', 'fcTL', 'fdAT', 'cICP', 'mDCV', 'cLLI']);
+const RENDERING_WEBP = new Set(['VP8X', 'VP8 ', 'VP8L', 'ALPH', 'ANIM', 'ANMF', 'ICCP']);
+const PNG_TEXT = new Set(['tEXt', 'zTXt', 'iTXt']);
+export const PNG_XMP_KEY = 'XML:com.adobe.xmp';
+/** Chunks defined by the PNG and WebP specifications. Anything else is checked for embedded provenance. */
+export const isStandardChunk = (format: string, type: string) => format === 'image/png' ? KNOWN_PNG.has(type) : RENDERING_WEBP.has(type) || type === 'EXIF';
+export const isPngText = (type: string) => PNG_TEXT.has(type);
+/** Keyword of a PNG text chunk, or '' when it is missing or too long. */
+export function pngTextKey(data: Uint8Array): string {
+  const end = data.indexOf(0);
+  return end >= 1 && end <= 79 ? latin1(data.subarray(0, end)) : '';
 }
-/**
- * Rewrites container packets while preserving the compressed pixel stream.
- * Inserted packets follow the leading JFIF/EXIF segments, which some decoders expect first.
- *
- * Data after the primary image is dropped unless `secondaryImages` is set and a Multi-Picture Format index describes it
- * (Ultra HDR gain maps, camera preview images). Then the images are kept and the index is updated for the new primary size.
- * Privacy cleaning leaves it unset, because secondary images can carry their own metadata.
- */
-export function jpegPackets(bytes: Uint8Array, keep: (marker: number, data: Uint8Array) => boolean, insert: Uint8Array[] = [], options: { secondaryImages?: boolean } = {}): Uint8Array {
-  const parts = [bytes.subarray(0, 2)];
-  let pending = insert.length ? insert : null;
-  let mpf: { part: number; tiff: number } | null = null;
-  const flush = () => { if (pending) { parts.push(...pending); pending = null; } };
-  const finish = (primaryEnd: number) => {
-    const primary = join(parts), trailing = bytes.subarray(primaryEnd);
-    if (!mpf) return primary;
-    const withoutIndex = () => join(parts.filter((_, index) => index !== mpf!.part));
-    // Without the images it describes, the index would point past the end of the file.
-    if (!trailing.length) return options.secondaryImages ? primary : withoutIndex();
-    if (!options.secondaryImages) return withoutIndex();
-    const tiff = parts.slice(0, mpf.part).reduce((size, part) => size + part.length, 0) + 8;
-    const out = join([primary, trailing]);
-    return patchMpfIndex(out, tiff, (primary.length - primaryEnd) - (tiff - mpf.tiff), primary.length) ? out : withoutIndex();
-  };
-  let offset = 2;
-  while (offset + 1 < bytes.length) {
-    const start = offset;
-    if (bytes[offset++] !== 255) throw new Error('Corrupt JPEG marker.');
-    while (bytes[offset] === 255) offset++;
-    const marker = bytes[offset++];
-    if (marker === 217) { flush(); parts.push(bytes.subarray(start, offset)); return finish(offset); }
-    if (marker === 218) {
-      flush();
-      const headerLength = (bytes[offset] << 8) | bytes[offset + 1];
-      for (let i = offset + headerLength; i + 1 < bytes.length; i++) {
-        if (bytes[i] === 255 && bytes[i + 1] === 217) { parts.push(bytes.subarray(start, i + 2)); return finish(i + 2); }
-      }
-      throw new Error('JPEG end marker is missing.');
-    }
-    if (offset + 2 > bytes.length) break;
-    const length = (bytes[offset] << 8) | bytes[offset + 1];
-    if (length < 2 || offset + length > bytes.length) throw new Error('Truncated JPEG packet.');
-    const data = bytes.subarray(offset + 2, offset + length);
-    if (keep(marker, data) && !(isMpfSegment(marker, data) && mpf)) {
-      if (!isLeadingJpegSegment(marker, data)) flush();
-      // The MPF TIFF header starts after the marker, the length, and "MPF\0".
-      if (isMpfSegment(marker, data)) mpf = { part: parts.length, tiff: offset + 2 + 4 };
-      parts.push(bytes.subarray(start, offset + length));
-    }
-    offset += length;
-  }
-  throw new Error('Incomplete JPEG image.');
-}
-/** Reads header segments without copying the image. Stops at the first scan. */
-export function* jpegSegments(bytes: Uint8Array): Generator<{ marker: number; data: Uint8Array }> {
-  let offset = 2;
-  while (offset + 3 < bytes.length && bytes[offset] === 255) {
-    let cursor = offset + 1;
-    while (bytes[cursor] === 255) cursor++;
-    const marker = bytes[cursor++];
-    if (marker === 217 || marker === 218) return;
-    const length = (bytes[cursor] << 8) | bytes[cursor + 1];
-    if (length < 2 || cursor + length > bytes.length) return;
-    yield { marker, data: bytes.subarray(cursor + 2, cursor + length) };
-    offset = cursor + length;
-  }
-}
-function jpegPacket(data: Uint8Array): Uint8Array {
-  if (data.length > 65533) throw new Error('Metadata exceeds the JPEG packet limit (64 KB). Shorten the tag content.');
-  return join([new Uint8Array([255, 225, (data.length + 2) >> 8, (data.length + 2) & 255]), data]);
-}
-export function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
+/** ImageMagick stores EXIF, IPTC and XMP blocks as hexadecimal text under these keywords. */
+export const isRawProfileKey = (key: string) => /^raw profile type (?!icc|icm)/i.test(key);
+
 export function pngChunk(type: string, data: Uint8Array): Uint8Array {
   const chunk = new Uint8Array(data.length + 12), view = new DataView(chunk.buffer);
-  view.setUint32(0, data.length); chunk.set(encoder.encode(type), 4); chunk.set(data, 8);
+  view.setUint32(0, data.length); chunk.set(encodeText(type), 4); chunk.set(data, 8);
   view.setUint32(data.length + 8, crc32(chunk.subarray(4, data.length + 8)));
   return chunk;
 }
-export function containerPackets(bytes: Uint8Array): { type: string; data: Uint8Array; packet: Uint8Array }[] {
-  const format = imageFormat(bytes), packets = [];
+const pngText = (key: string, value: string | Uint8Array) => pngChunk('iTXt', join([encodeText(key), new Uint8Array(5), typeof value === 'string' ? encodeText(value) : value]));
+const MAX_PACKETS = 500000;
+export interface ContainerPacket { type: string; data: Uint8Array; packet: Uint8Array }
+export function containerPackets(bytes: Uint8Array): ContainerPacket[] {
+  const format = imageFormat(bytes), packets: ContainerPacket[] = [];
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (format === 'image/png') {
     let offset = 8;
@@ -275,6 +163,7 @@ export function containerPackets(bytes: Uint8Array): { type: string; data: Uint8
       packets.push({ type, data: bytes.subarray(offset + 8, offset + 8 + length), packet: bytes.subarray(offset, offset + length + 12) });
       offset += length + 12;
       if (type === 'IEND') return packets;
+      if (packets.length > MAX_PACKETS) throw new Error('The PNG image has too many chunks.');
     }
     throw new Error('Incomplete PNG image.');
   }
@@ -287,17 +176,15 @@ export function containerPackets(bytes: Uint8Array): { type: string; data: Uint8
       if (next > end) throw new Error('Truncated WebP chunk.');
       packets.push({ type: text(bytes.subarray(offset, offset + 4)), data: bytes.subarray(offset + 8, offset + 8 + length), packet: bytes.subarray(offset, next) });
       offset = next;
+      if (packets.length > MAX_PACKETS) throw new Error('The WebP image has too many chunks.');
     }
   }
   return packets;
 }
 /** The native EXIF payload exactly as stored in the container, or null when there is none. */
-function nativeExifData(bytes: Uint8Array): Uint8Array | null {
+export function nativeExifData(bytes: Uint8Array): Uint8Array | null {
   const format = imageFormat(bytes);
-  if (format === 'image/jpeg') {
-    for (const { marker, data } of jpegSegments(bytes)) if (marker === 225 && text(data.subarray(0, 6)) === 'Exif\0\0') return data;
-    return null;
-  }
+  if (format === 'image/jpeg') return jpegSegments(bytes).find((segment) => isExifSegment(segment) && !segment.afterScan)?.data ?? null;
   if (format === 'image/png' || format === 'image/webp') return containerPackets(bytes).find((packet) => packet.type === (format === 'image/png' ? 'eXIf' : 'EXIF'))?.data ?? null;
   return null;
 }
@@ -305,23 +192,25 @@ function nativeExifData(bytes: Uint8Array): Uint8Array | null {
  * Exact UserComment bytes (as a binary string) and the TIFF byte order. exifr decodes this field as UTF-8,
  * which destroys UTF-16 text, so UNICODE comments must be read from the native block.
  */
-export function readNativeUserComment(bytes: Uint8Array): { binary: string; littleEndian: boolean } | null {
+export function readNativeUserComment(data: Uint8Array | null): { binary: string; littleEndian: boolean } | null {
   try {
-    const data = nativeExifData(bytes);
     if (!data) return null;
-    const binary = binaryString(data);
-    const tiff = binary.startsWith('Exif\0\0') ? binary : `Exif\0\0${binary}`;
-    const comment = piexif.load(tiff).Exif?.[piexif.ExifIFD.UserComment];
-    return typeof comment === 'string' ? { binary: comment, littleEndian: tiff.slice(6, 8) === 'II' } : null;
+    const exif = readExif(data), comment = exif.ifds.Exif.get(piexif.ExifIFD.UserComment);
+    return comment ? { binary: Array.from(comment.bytes, (byte) => String.fromCharCode(byte)).join(''), littleEndian: exif.littleEndian } : null;
   } catch { return null; }
 }
 function webpChunk(type: string, data: Uint8Array): Uint8Array {
   const packet = new Uint8Array(8 + data.length + (data.length % 2));
-  packet.set(encoder.encode(type)); new DataView(packet.buffer).setUint32(4, data.length, true); packet.set(data, 8);
+  packet.set(encodeText(type)); new DataView(packet.buffer).setUint32(4, data.length, true); packet.set(data, 8);
   return packet;
 }
-function rewriteWebp(bytes: Uint8Array, xmp?: Uint8Array, nativeExif?: Uint8Array | null): Uint8Array {
-  const chunks = containerPackets(bytes).filter((p) => ['VP8X', 'VP8 ', 'VP8L', 'ALPH', 'ANIM', 'ANMF', 'ICCP'].includes(p.type));
+function webpFile(chunks: Uint8Array[]): Uint8Array[] {
+  const header = new Uint8Array(12);
+  header.set(encodeText('RIFF')); new DataView(header.buffer).setUint32(4, sizeOf(chunks) + 4, true); header.set(encodeText('WEBP'), 8);
+  return [header, ...chunks];
+}
+function rewriteWebp(bytes: Uint8Array, xmp?: Uint8Array, nativeExif?: Uint8Array | null): Uint8Array[] {
+  const chunks = containerPackets(bytes).filter((packet) => RENDERING_WEBP.has(packet.type));
   let extended = chunks.find((p) => p.type === 'VP8X');
   if (!extended && (xmp || nativeExif)) {
     const frame = chunks.find((p) => p.type === 'VP8 ' || p.type === 'VP8L');
@@ -334,32 +223,98 @@ function rewriteWebp(bytes: Uint8Array, xmp?: Uint8Array, nativeExif?: Uint8Arra
     extended = { type: 'VP8X', data, packet: webpChunk('VP8X', data) }; chunks.unshift(extended);
   }
   if (extended) { const data = extended.data.slice(); data[0] = (data[0] & ~12) | (xmp ? 4 : 0) | (nativeExif ? 8 : 0); extended.packet = webpChunk('VP8X', data); }
-  const body = join([...chunks.map((p) => p.packet), ...(nativeExif ? [webpChunk('EXIF', nativeExif)] : []), ...(xmp ? [webpChunk('XMP ', xmp)] : [])]), header = new Uint8Array(12);
-  header.set(encoder.encode('RIFF')); new DataView(header.buffer).setUint32(4, body.length + 4, true); header.set(encoder.encode('WEBP'), 8);
-  return join([header, body]);
+  return webpFile([...chunks.map((p) => p.packet), ...(nativeExif ? [webpChunk('EXIF', nativeExif)] : []), ...(xmp ? [webpChunk('XMP ', xmp)] : [])]);
 }
-/** Text from plain strings, numbers, XMP language alternatives ({ lang, value }), or lists of those. */
-export function metadataText(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : formatExifDate(value);
-  if (Array.isArray(value)) {
-    const preferred = value.find((item) => item && typeof item === 'object' && (item as Record<string, unknown>).lang === 'x-default');
-    return preferred ? metadataText(preferred) : value.map(metadataText).filter(Boolean).join(', ');
-  }
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    return metadataText(record.value ?? record['x-default'] ?? '');
-  }
-  return '';
+/**
+ * Rebuilds a PNG or WebP file from its chunks. `map` returns the bytes to write for each chunk, or null to drop it.
+ * WebP feature flags are updated to match the chunks that remain.
+ */
+export function rewriteContainerChunks(bytes: Uint8Array, map: (packet: ContainerPacket) => Uint8Array | null): Uint8Array[] {
+  const format = imageFormat(bytes);
+  const chunks = containerPackets(bytes).flatMap((packet) => { const out = map(packet); return out ? [{ type: packet.type, out }] : []; });
+  if (format === 'image/png') return [bytes.subarray(0, 8), ...chunks.map((chunk) => chunk.out)];
+  if (format !== 'image/webp') throw new Error('Chunk rewriting supports PNG and WebP.');
+  const present = new Set(chunks.map((chunk) => chunk.type));
+  return webpFile(chunks.map(({ type, out }) => {
+    if (type !== 'VP8X') return out;
+    const data = out.slice(8, 18);
+    data[0] = (data[0] & ~(0x20 | 0x08 | 0x04)) | (present.has('ICCP') ? 0x20 : 0) | (present.has('EXIF') ? 0x08 : 0) | (present.has('XMP ') ? 0x04 : 0);
+    return webpChunk('VP8X', data);
+  }));
 }
-/** The first candidate that holds non-blank text. */
-export const firstText = (...candidates: unknown[]) => candidates.map((candidate) => metadataText(candidate).trim()).find(Boolean) ?? '';
-export const textList = (value: unknown): string[] => (Array.isArray(value) ? value.map(metadataText) : [metadataText(value)]).map((item) => item.trim()).filter(Boolean);
+
+export interface GifBlock {
+  kind: 'header' | 'image' | 'extension' | 'trailer';
+  /** Extension label: 0xF9 graphic control, 0xFE comment, 0x01 plain text, 0xFF application. */
+  label?: number;
+  /** Application identifier and authentication code, for example "NETSCAPE2.0" or "XMP DataXMP". */
+  app?: string;
+  /** The complete block as stored. */
+  packet: Uint8Array;
+  /** Extension data with the sub-block lengths removed (after the application identifier). */
+  payload?: Uint8Array;
+}
+const colorTableSize = (flags: number) => flags & 0x80 ? 3 * (1 << ((flags & 7) + 1)) : 0;
+/** Splits a GIF into its blocks. Data after the trailer is not returned. */
+export function gifBlocks(bytes: Uint8Array): GifBlock[] {
+  if (bytes.length < 14 || imageFormat(bytes) !== 'image/gif') throw new Error('Corrupt GIF header.');
+  let offset = 13 + colorTableSize(bytes[10]);
+  const blocks: GifBlock[] = [{ kind: 'header', packet: bytes.subarray(0, offset) }];
+  const subBlocks = (at: number, collect: boolean) => {
+    const parts: Uint8Array[] = [];
+    while (at < bytes.length) {
+      const size = bytes[at];
+      if (!size) return { end: at + 1, parts };
+      if (collect) parts.push(bytes.subarray(at + 1, Math.min(bytes.length, at + 1 + size)));
+      at += 1 + size;
+    }
+    throw new Error('Truncated GIF block.');
+  };
+  while (offset < bytes.length) {
+    if (blocks.length > MAX_PACKETS) throw new Error('The GIF image has too many blocks.');
+    const start = offset, introducer = bytes[offset];
+    if (introducer === 0x3b) { blocks.push({ kind: 'trailer', packet: bytes.subarray(start, start + 1) }); return blocks; }
+    if (introducer === 0x2c) {
+      if (offset + 11 > bytes.length) throw new Error('Truncated GIF image.');
+      // Image descriptor (10 bytes), local colour table, LZW minimum code size, then the data sub-blocks.
+      const { end } = subBlocks(offset + 10 + colorTableSize(bytes[offset + 9]) + 1, false);
+      blocks.push({ kind: 'image', packet: bytes.subarray(start, end) });
+      offset = end;
+      continue;
+    }
+    if (introducer === 0x21) {
+      const label = bytes[offset + 1];
+      const { end, parts } = subBlocks(offset + 2, true);
+      const app = label === 0xff && parts[0]?.length === 11 ? text(parts[0]) : undefined;
+      blocks.push({ kind: 'extension', label, app, packet: bytes.subarray(start, end), payload: join(app ? parts.slice(1) : parts) });
+      offset = end;
+      continue;
+    }
+    throw new Error('Corrupt GIF block.');
+  }
+  throw new Error('GIF trailer is missing.');
+}
+/** Application extensions that affect how a GIF plays or looks: animation looping and the ICC colour profile. */
+export const isRenderingGifExtension = (block: GifBlock) => block.label === 0xf9 || block.label === 0x01
+  || (block.label === 0xff && /^(?:NETSCAPE2\.0|ANIMEXTS1\.0|ICCRGBG1012)$/.test(block.app ?? ''));
+
+// ---------------------------------------------------------------- MetaForge's XMP packet
+
 const escapeXml = (value: unknown) => String(value ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
+/** Element text only needs these three. Quotes are common in the JSON snapshot, and escaping them would double its size. */
+const escapeXmlText = (value: string) => value.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!);
 const unescapeXml = (value: string) => value.replace(/&(lt|gt|amp|quot|apos);/g, (_, key: string) => ({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" })[key]!);
-const SNAPSHOT_ELEMENT = /<mf:Metadata>[\s\S]*?<\/mf:Metadata>/;
-const xmpFingerprint = (xml: string) => crc32(encoder.encode(xml.replace(SNAPSHOT_ELEMENT, '')));
+const SNAPSHOT_OPEN = '<mf:Metadata>', SNAPSHOT_CLOSE = '</mf:Metadata>';
+/** Start and end of the snapshot element. Plain searches keep this fast for packets with many unclosed tags. */
+function snapshotRange(xml: string): { open: number; start: number; end: number; close: number } | null {
+  const open = xml.indexOf(SNAPSHOT_OPEN), start = open + SNAPSHOT_OPEN.length, end = open < 0 ? -1 : xml.indexOf(SNAPSHOT_CLOSE, start);
+  return end < 0 ? null : { open, start, end, close: end + SNAPSHOT_CLOSE.length };
+}
+export function withoutSnapshot(xml: string): string {
+  const range = snapshotRange(xml);
+  return range ? xml.slice(0, range.open) + xml.slice(range.close) : xml;
+}
+const xmpFingerprint = (xml: string) => crc32(encodeText(withoutSnapshot(xml)));
 /** Fields MetaForge mirrors between IPTC and Dublin Core. External XMP edits make the snapshot copies stale. */
 export const MIRRORED_SNAPSHOT_FIELDS: Record<string, string[]> = {
   iptc: ['Headline', 'ObjectName', 'Caption', 'Keywords', 'Byline', 'CopyrightNotice'],
@@ -374,23 +329,22 @@ export interface EmbeddedSnapshot {
 export function readEmbeddedSnapshot(bytes: Uint8Array): EmbeddedSnapshot | null {
   const format = imageFormat(bytes);
   let packets: Uint8Array[] = [];
-  if (format === 'image/jpeg') packets = Array.from(jpegSegments(bytes)).filter(({ marker }) => marker === 225).map(({ data }) => data);
+  if (format === 'image/jpeg') packets = jpegSegments(bytes).filter((segment) => isXmpSegment(segment) && !segment.afterScan).map(({ data }) => data);
   else if (['image/png', 'image/webp'].includes(format)) packets = containerPackets(bytes).filter((p) => ['iTXt', 'XMP '].includes(p.type)).map((p) => p.data);
   for (const packet of packets) {
-    const xml = text(packet);
-    const match = xml.match(/<mf:Metadata>([\s\S]*?)<\/mf:Metadata>/);
-    if (!match) continue;
+    const xml = text(packet), range = snapshotRange(xml);
+    if (!range) continue;
     try {
-      const raw = JSON.parse(unescapeXml(match[1]));
+      const raw = JSON.parse(unescapeXml(xml.slice(range.start, range.end)));
       if (!raw || Array.isArray(raw) || typeof raw !== 'object') continue;
       const metadata = Object.fromEntries(['exif', 'gps', 'iptc', 'xmp', 'pngChunks'].filter((key) => raw[key] && typeof raw[key] === 'object' && !Array.isArray(raw[key])).map((key) => [key, raw[key]]));
       const integrity = raw.integrity && typeof raw.integrity === 'object' ? raw.integrity : null;
       const native = nativeExifData(bytes);
-      const xmpMeta = xml.match(/<x:xmpmeta[\s\S]*<\/x:xmpmeta>/)?.[0];
+      const open = xml.indexOf('<x:xmpmeta'), close = xml.lastIndexOf('</x:xmpmeta>');
       return {
         metadata,
         exifChanged: integrity && 'exif' in integrity ? (native ? crc32(native) : null) !== integrity.exif : null,
-        xmpChanged: integrity && typeof integrity.xmp === 'number' && xmpMeta ? xmpFingerprint(xmpMeta) !== integrity.xmp : null
+        xmpChanged: integrity && typeof integrity.xmp === 'number' && open >= 0 && close > open ? xmpFingerprint(xml.slice(open, close + '</x:xmpmeta>'.length)) !== integrity.xmp : null
       };
     } catch { /* Invalid optional packets must not hide native metadata. */ }
   }
@@ -409,26 +363,47 @@ interface XmpCarryOver { declarations: string; attributes: string; content: stri
  * Ultra HDR markers in the primary XMP: hdrgm:Version and the GContainer directory that lists the gain map.
  * MetaForge writes its own XMP packet, so these are carried over verbatim to keep the gain map recognisable.
  */
-function ultraHdrXmp(bytes: Uint8Array): XmpCarryOver | null {
-  const packet = Array.from(jpegSegments(bytes)).find(({ marker, data }) => marker === 225 && text(data.subarray(0, 29)) === 'http://ns.adobe.com/xap/1.0/\0');
+function ultraHdrXmp(bytes: Uint8Array, extended: boolean): XmpCarryOver | null {
+  const packet = jpegSegments(bytes).find((segment) => isXmpSegment(segment) && !segment.afterScan);
   if (!packet) return null;
   const xml = text(packet.data), reserved = new Set(['x', 'rdf', 'xml', 'dc', 'Iptc4xmpCore', 'mf']);
   const prefixOf = (uri: string) => {
-    const prefix = xml.match(new RegExp(`xmlns:([A-Za-z][\\w.-]*)="${escapeRegExp(uri)}"`))?.[1];
+    const prefix = xml.match(new RegExp(`xmlns:([A-Za-z][\\w.-]{0,40})="${escapeRegExp(uri)}"`))?.[1];
     return prefix && !reserved.has(prefix) ? prefix : undefined;
   };
   const container = prefixOf(ULTRA_HDR_NS.container), item = prefixOf(ULTRA_HDR_NS.item), hdrgm = prefixOf(ULTRA_HDR_NS.hdrgm);
-  const version = hdrgm ? (xml.match(new RegExp(`\\s${escapeRegExp(hdrgm)}:Version="([^"<>&]*)"`)) ?? xml.match(new RegExp(`<${escapeRegExp(hdrgm)}:Version>([^<&]*)</`)))?.[1] : undefined;
-  let directory = container ? xml.match(new RegExp(`<${escapeRegExp(container)}:Directory>[\\s\\S]*?</${escapeRegExp(container)}:Directory>`))?.[0] : undefined;
+  const version = hdrgm ? (xml.match(new RegExp(`\\s${escapeRegExp(hdrgm)}:Version="([^"<>&]{0,40})"`)) ?? xml.match(new RegExp(`<${escapeRegExp(hdrgm)}:Version>([^<&]{0,40})</`)))?.[1] : undefined;
+  let directory: string | undefined;
+  if (container) {
+    const open = xml.indexOf(`<${container}:Directory>`), tag = `</${container}:Directory>`, close = open < 0 ? -1 : xml.indexOf(tag, open);
+    if (close > 0) directory = xml.slice(open, close + tag.length);
+  }
   // The directory is copied as it is, so it may only use prefixes that are declared again here.
   const allowed = new Set(['rdf', 'xml', container, item]);
   if (directory && [...directory.matchAll(/<\/?([\w.-]+):|\s([\w.-]+):[\w.-]+=/g)].some((match) => !allowed.has(match[1] ?? match[2]))) directory = undefined;
-  if (!version && !directory) return null;
+  // The main packet names the extended packet that belongs to it. Portrait photos keep their depth map there.
+  const guid = extended ? extendedXmpGuid(bytes) : undefined;
+  if (!version && !directory && !guid) return null;
   return {
-    declarations: [version && `xmlns:${hdrgm}="${ULTRA_HDR_NS.hdrgm}"`, directory && `xmlns:${container}="${ULTRA_HDR_NS.container}"`, directory && item && `xmlns:${item}="${ULTRA_HDR_NS.item}"`].filter(Boolean).join(' '),
-    attributes: version ? `${hdrgm}:Version="${version}"` : '',
+    declarations: [guid && 'xmlns:xmpNote="http://ns.adobe.com/xmp/note/"', version && `xmlns:${hdrgm}="${ULTRA_HDR_NS.hdrgm}"`, directory && `xmlns:${container}="${ULTRA_HDR_NS.container}"`, directory && item && `xmlns:${item}="${ULTRA_HDR_NS.item}"`].filter(Boolean).join(' '),
+    attributes: [version && `${hdrgm}:Version="${version}"`, guid && `xmpNote:HasExtendedXMP="${guid}"`].filter(Boolean).join(' '),
     content: directory ?? ''
   };
+}
+/** XMP fields that can outgrow a packet: previews, and lists that grow with every save. They are the first to go when space runs out. */
+const BULKY_FIELDS = ['Thumbnails', 'DocumentAncestors', 'History', 'Pantry', 'Ingredients', 'Manifest'];
+/** A JPEG packet holds 64 KB. Bulky XMP fields are left out of an oversized snapshot, so the edit itself can still be saved. */
+function fittingXmpPacket(raw: Record<string, any>, nativeExif: Uint8Array | null, carry: XmpCarryOver | null): Uint8Array {
+  const limit = 65533 - XMP_HEADER.length, xmp = { ...raw.xmp };
+  let packet = xmpPacket(raw, nativeExif, carry);
+  const size = (key: string) => JSON.stringify(xmp[key])?.length ?? 0;
+  const order = Object.keys(xmp).filter((key) => size(key) > 1000).sort((a, b) => Number(BULKY_FIELDS.includes(b)) - Number(BULKY_FIELDS.includes(a)) || size(b) - size(a));
+  for (const key of order) {
+    if (packet.length <= limit) break;
+    delete xmp[key];
+    packet = xmpPacket({ ...raw, xmp }, nativeExif, carry);
+  }
+  return packet;
 }
 function xmpPacket(raw: Record<string, any>, nativeExif: Uint8Array | null, carry: XmpCarryOver | null = null): Uint8Array {
   const iptc = raw.iptc || {}, exif = raw.exif || {}, xmp = raw.xmp || {};
@@ -441,199 +416,146 @@ function xmpPacket(raw: Record<string, any>, nativeExif: Uint8Array | null, carr
     return values.length ? `<dc:${name}><rdf:${container}>${values.map((value) => `<rdf:li>${escapeXml(value)}</rdf:li>`).join('')}</rdf:${container}></dc:${name}>` : '';
   };
   const altText = firstText(xmp.altText);
-  const meta = (content: string) => `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" xmlns:mf="https://metaforge.local/ns/1.0/"${carry?.declarations ? ` ${carry.declarations}` : ''}${carry?.attributes ? ` ${carry.attributes}` : ''}>${carry?.content ?? ''}${alt('title', iptc.Headline, iptc.ObjectName, xmp.title)}${alt('description', iptc.Caption, xmp.description, exif.ImageDescription)}${alt('rights', exif.Copyright, iptc.CopyrightNotice, xmp.rights)}${list('creator', 'Seq', exif.Artist, iptc.Byline, xmp.creator)}${list('subject', 'Bag', iptc.Keywords, xmp.subject)}${altText ? `<Iptc4xmpCore:AltTextAccessibility>${escapeXml(altText)}</Iptc4xmpCore:AltTextAccessibility>` : ''}<mf:Metadata>${content}</mf:Metadata></rdf:Description></rdf:RDF></x:xmpmeta>`;
+  const meta = (content: string) => `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" xmlns:mf="https://metaforge.local/ns/1.0/"${carry?.declarations ? ` ${carry.declarations}` : ''}${carry?.attributes ? ` ${carry.attributes}` : ''}>${carry?.content ?? ''}${alt('title', iptc.Headline, iptc.ObjectName, xmp.title)}${alt('description', iptc.Caption, xmp.description, exif.ImageDescription)}${alt('rights', exif.Copyright, iptc.CopyrightNotice, xmp.rights)}${list('creator', 'Seq', exif.Artist, iptc.Byline, xmp.creator)}${list('subject', 'Bag', iptc.Keywords, xmp.subject)}${altText ? `<Iptc4xmpCore:AltTextAccessibility>${escapeXml(altText)}</Iptc4xmpCore:AltTextAccessibility>` : ''}${SNAPSHOT_OPEN}${content}${SNAPSHOT_CLOSE}</rdf:Description></rdf:RDF></x:xmpmeta>`;
   // Fingerprints let a later import detect whether another tool changed native EXIF or the visible XMP fields.
   const integrity = { exif: nativeExif ? crc32(nativeExif) : null, xmp: xmpFingerprint(meta('')) };
-  return encoder.encode(`<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>${meta(escapeXml(JSON.stringify({ ...snapshot, integrity })))}<?xpacket end="w"?>`);
+  return encodeText(`<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>${meta(escapeXmlText(JSON.stringify({ ...snapshot, integrity })))}<?xpacket end="w"?>`);
 }
-function editExifPacket(data: Uint8Array, edits: NativeEdit[]): Uint8Array {
-  const exif = loadExifPacket(data);
-  applyNativeEdits(exif, edits);
-  return tiffBytes(exif);
-}
+
+// ---------------------------------------------------------------- Writing and cleaning
+
+const load = async (blob: Blob) => { const bytes = await bytesOf(blob); return { blob, bytes, format: imageFormat(bytes) }; };
+
 /**
- * Rewrites the native EXIF block (JPEG APP1, PNG eXIf, WebP EXIF) in place. The compressed image is copied unchanged.
+ * Rewrites the native EXIF block (JPEG APP1, PNG eXIf, WebP EXIF) in place. The compressed image is passed through.
  * Files without native EXIF are returned as they are.
  */
-export async function rewriteNativeExif(blob: Blob, transform: (exif: piexif.IExifElement) => void): Promise<Blob> {
-  const bytes = new Uint8Array(await blob.arrayBuffer()), format = imageFormat(bytes), current = nativeExifData(bytes);
+export async function rewriteNativeExif(blob: Blob, transform: (exif: ExifBlock) => void): Promise<Blob> {
+  const source = await load(blob), { bytes, format } = source, current = nativeExifData(bytes);
   if (!current) return blob;
-  const exif = loadExifPacket(current);
+  const exif = readExif(current);
   transform(exif);
-  const tiff = tiffBytes(exif);
-  const output = format === 'image/jpeg'
-    ? jpegPackets(bytes, (marker, data) => !(marker === 225 && text(data.subarray(0, 6)) === 'Exif\0\0'), [jpegPacket(join([encoder.encode('Exif\0\0'), tiff]))])
-    : rewriteContainerChunks(bytes, (packet) => packet.type === 'eXIf' ? pngChunk('eXIf', tiff) : packet.type === 'EXIF' ? webpChunk('EXIF', tiff) : packet.packet);
-  return new Blob([output as Uint8Array<ArrayBuffer>], { type: format });
+  const parts = format === 'image/jpeg'
+    ? rewriteJpeg(bytes, (segment) => !isExifSegment(segment), isEmptyExif(exif) ? [] : [jpegPacket(JPEG.APP1, exifPacket(exif))])
+    : rewriteContainerChunks(bytes, (packet) => packet.type === 'eXIf' ? pngChunk('eXIf', writeExif(exif)) : packet.type === 'EXIF' ? webpChunk('EXIF', writeExif(exif)) : packet.packet);
+  return blobFromParts(parts, format, source);
 }
-/**
- * Rebuilds a PNG or WebP file from its chunks. `map` returns the bytes to write for each chunk, or null to drop it.
- * WebP feature flags are updated to match the chunks that remain.
- */
-export function rewriteContainerChunks(bytes: Uint8Array, map: (packet: { type: string; data: Uint8Array; packet: Uint8Array }) => Uint8Array | null): Uint8Array {
-  const format = imageFormat(bytes);
-  const chunks = containerPackets(bytes).flatMap((packet) => { const out = map(packet); return out ? [{ type: packet.type, out }] : []; });
-  if (format === 'image/png') return join([bytes.subarray(0, 8), ...chunks.map((chunk) => chunk.out)]);
-  if (format !== 'image/webp') throw new Error('Chunk rewriting supports PNG and WebP.');
-  const present = new Set(chunks.map((chunk) => chunk.type));
-  const body = join(chunks.map(({ type, out }) => {
-    if (type !== 'VP8X') return out;
-    const data = out.slice(8, 18);
-    data[0] = (data[0] & ~(0x20 | 0x08 | 0x04)) | (present.has('ICCP') ? 0x20 : 0) | (present.has('EXIF') ? 0x08 : 0) | (present.has('XMP ') ? 0x04 : 0);
-    return webpChunk('VP8X', data);
-  }));
-  const header = new Uint8Array(12);
-  header.set(encoder.encode('RIFF')); new DataView(header.buffer).setUint32(4, body.length + 4, true); header.set(encoder.encode('WEBP'), 8);
-  return join([header, body]);
+
+export interface WriteOptions {
+  /**
+   * False for privacy cleaning. It drops everything whose contents this app cannot check: secondary images, vendor
+   * segments, previews, unknown chunks, and Content Credentials that repeat coordinates.
+   */
+  keepSecondaryImages?: boolean;
+  /** Set by every cleaning step: drops PNG text that could not be read, and extended XMP. Edits keep both. */
+  dropUnreadable?: boolean;
 }
-/**
- * Writes metadata into a copy of the image. JPEG secondary images (Ultra HDR gain maps, camera previews) are kept with
- * an updated index unless `keepSecondaryImages` is false, which privacy cleaning uses because they carry their own metadata.
- */
-export async function writeMetadataToBlob(blob: Blob, raw: Record<string, any>, edits?: NativeEdit | NativeEdit[], options: { keepSecondaryImages?: boolean } = {}): Promise<Blob> {
-  let bytes: Uint8Array = new Uint8Array(await blob.arrayBuffer());
-  const format = imageFormat(bytes);
+/** Writes metadata into a copy of the image. The compressed image is passed through unchanged. */
+export async function writeMetadataToBlob(blob: Blob, raw: Record<string, any>, edits?: NativeEdit | NativeEdit[], options: WriteOptions = {}): Promise<Blob> {
+  const source = await load(blob), { bytes, format } = source, privacy = options.keepSecondaryImages === false, cleaning = privacy || options.dropUnreadable === true;
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(format)) throw new Error('Tag writing supports JPEG, PNG, and WebP. Export JSON for this format, or sanitize a copy to PNG first.');
   const native = (Array.isArray(edits) ? edits : edits ? [edits] : []).filter((edit) => ['exif', 'gps'].includes(edit.section));
-  if (format === 'image/jpeg') {
-    const secondaryImages = options.keepSecondaryImages !== false;
-    if (native.length) {
-      const dataUrl = await blobToDataUrl(blob), exif = ensureExifDicts(piexif.load(dataUrl));
-      applyNativeEdits(exif, native);
-      bytes = new Uint8Array(await dataUrlToBlob(piexif.insert(dumpExif(exif), dataUrl)).arrayBuffer());
-    }
-    const xmp = xmpPacket(raw, nativeExifData(bytes), secondaryImages ? ultraHdrXmp(bytes) : null);
-    bytes = jpegPackets(bytes, (marker, data) => !(marker === 225 && !text(data.subarray(0, 6)).startsWith('Exif\0')) && marker !== 237,
-      [jpegPacket(join([encoder.encode('http://ns.adobe.com/xap/1.0/\0'), xmp]))], { secondaryImages });
-  } else if (format === 'image/png') {
-    const packets = containerPackets(bytes).filter((p) => !['tEXt', 'zTXt', 'iTXt'].includes(p.type));
-    const exifPacket = packets.find((packet) => packet.type === 'eXIf');
-    if (exifPacket && native.length) { exifPacket.data = editExifPacket(exifPacket.data, native); exifPacket.packet = pngChunk('eXIf', exifPacket.data); }
-    const xmp = xmpPacket(raw, exifPacket?.data ?? null);
-    const texts = Object.entries(raw.pngChunks || {}).filter(([key]) => key !== 'XML:com.adobe.xmp').map(([key, value]) => pngChunk('iTXt', join([encoder.encode(key), new Uint8Array(5), encoder.encode(String(value))])));
-    bytes = join([bytes.subarray(0, 8), ...packets.filter((p) => p.type !== 'IEND').map((p) => p.packet), ...texts,
-      pngChunk('iTXt', join([encoder.encode('XML:com.adobe.xmp'), new Uint8Array(5), xmp])), packets[packets.length - 1].packet]);
-  } else {
-    let exifData = containerPackets(bytes).find((packet) => packet.type === 'EXIF')?.data ?? null;
-    if (exifData && native.length) exifData = editExifPacket(exifData, native);
-    bytes = rewriteWebp(bytes, xmpPacket(raw, exifData), exifData);
+  const current = nativeExifData(bytes);
+  let exif = current;
+  // JPEG files get an EXIF block when they have none. PNG and WebP files keep new tags in XMP, as before.
+  if (native.length && (current || (format === 'image/jpeg' && native.some((edit) => !edit.remove)))) {
+    const block = current ? readExif(current) : emptyExif();
+    applyNativeEdits(block, native);
+    exif = format === 'image/jpeg' ? exifPacket(block) : writeExif(block);
   }
-  return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: format });
+  if (format === 'image/jpeg') {
+    const located = new Set(privacy ? [...jpegJumbfBoxes(bytes)].filter(([, box]) => mentionsCoordinates(box)).map(([instance]) => instance) : []);
+    const xmp = fittingXmpPacket(raw, exif, privacy ? null : ultraHdrXmp(bytes, !cleaning)), replaced = exif !== current;
+    const insert = [...(replaced && exif ? [jpegPacket(JPEG.APP1, exif)] : []), jpegPacket(JPEG.APP1, join([encodeText(XMP_HEADER), xmp]))];
+    return blobFromParts(rewriteJpeg(bytes, (segment) => {
+      const { marker, data, afterScan } = segment;
+      if (isExtendedXmpSegment(segment)) return !cleaning;
+      if (marker === JPEG.APP1) return isExifSegment(segment) && !replaced && (!privacy || data === current);
+      if (marker === JPEG.APP13) return false;
+      if (!privacy) return true;
+      if (marker === JPEG.COM) return !afterScan;
+      if (marker === JPEG.APP11 && jumbfInstance(data) >= 0) return !located.has(jumbfInstance(data));
+      return renderingSegment(segment);
+    }, insert, { secondaryImages: !privacy }), format, source);
+  }
+  if (format === 'image/webp') return blobFromParts(rewriteWebp(bytes, xmpPacket(raw, exif), exif), format, source);
+
+  const texts: Record<string, unknown> = raw.pngChunks || {}, unreadable = new Set<string>(raw.pngUnreadable ?? []), stored = new Set<string>();
+  const parts = rewriteContainerChunks(bytes, ({ type, data, packet }) => {
+    if (type === 'IEND') return null;
+    if (type === 'eXIf') return exif === current ? packet : pngChunk('eXIf', exif!);
+    if (isPngText(type)) {
+      const key = pngTextKey(data);
+      if (key === PNG_XMP_KEY) return null;
+      // Text is copied as it is stored, so compressed text stays compressed and repeated keywords all survive.
+      if (Object.hasOwn(texts, key)) { stored.add(key); return packet; }
+      return unreadable.has(key) && !cleaning ? packet : null;
+    }
+    // A lowercase first letter marks chunks a viewer can ignore.
+    if (privacy && !KNOWN_PNG.has(type) && /^[a-z]/.test(type)) return type === 'caBX' && !mentionsCoordinates(data) ? packet : null;
+    return packet;
+  });
+  const added = Object.entries(texts).filter(([key]) => key !== PNG_XMP_KEY && !stored.has(key)).map(([key, value]) => pngText(key, String(value)));
+  return blobFromParts([...parts, ...added, pngText(PNG_XMP_KEY, xmpPacket(raw, exif)), pngChunk('IEND', new Uint8Array(0))], format, source);
 }
+
+let convertImage: ((blob: Blob) => Promise<Blob>) | null = null;
+/** Workers have no <img> decoder for HEIC and TIFF, so they hand conversions to the page. */
+export const setImageConverter = (converter: typeof convertImage) => { convertImage = converter; };
 export async function sanitizeViaCanvas(blob: Blob, mimeType = 'image/png', quality = 0.95): Promise<Blob> {
+  if (convertImage) return convertImage(blob);
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob), image = new Image();
     const timer = setTimeout(() => { URL.revokeObjectURL(url); reject(new Error('Image decoding timed out.')); }, 20000);
     const cleanup = () => { clearTimeout(timer); URL.revokeObjectURL(url); };
     image.onerror = () => { cleanup(); reject(new Error('This browser cannot decode this format. Convert it to PNG or JPEG first.')); };
     image.onload = async () => {
-      cleanup();
       try {
         if (!image.naturalWidth || image.naturalWidth * image.naturalHeight > 64000000) throw new Error('Browser conversion supports images up to 64 megapixels.');
         const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
         const context = canvas.getContext('2d', { willReadFrequently: true });
         if (!context) throw new Error('Image conversion is unavailable. No changes were made.');
         context.drawImage(image, 0, 0);
-        resolve(await encodeCanvas(canvas, mimeType, quality));
+        const converted = await encodeCanvas(canvas, mimeType, quality);
+        // Releases the pixels now instead of at the next garbage collection.
+        canvas.width = canvas.height = 0;
+        resolve(converted);
       } catch (error) { reject(error); }
+      finally { cleanup(); }
     };
     image.src = url;
   });
 }
-export interface GifBlock {
-  kind: 'header' | 'image' | 'extension' | 'trailer';
-  /** Extension label: 0xF9 graphic control, 0xFE comment, 0x01 plain text, 0xFF application. */
-  label?: number;
-  /** Application identifier and authentication code, for example "NETSCAPE2.0" or "XMP DataXMP". */
-  app?: string;
-  /** The complete block as stored. */
-  packet: Uint8Array;
-  /** Extension data with the sub-block lengths removed (after the application identifier). */
-  payload?: Uint8Array;
-}
-const colorTableSize = (flags: number) => flags & 0x80 ? 3 * (1 << ((flags & 7) + 1)) : 0;
-/** Splits a GIF into its blocks. Data after the trailer is not returned. */
-export function gifBlocks(bytes: Uint8Array): GifBlock[] {
-  if (bytes.length < 14 || imageFormat(bytes) !== 'image/gif') throw new Error('Corrupt GIF header.');
-  let offset = 13 + colorTableSize(bytes[10]);
-  const blocks: GifBlock[] = [{ kind: 'header', packet: bytes.subarray(0, offset) }];
-  const subBlocks = (at: number) => {
-    const parts: Uint8Array[] = [];
-    while (at < bytes.length) {
-      const size = bytes[at];
-      if (!size) return { end: at + 1, parts };
-      parts.push(bytes.subarray(at + 1, Math.min(bytes.length, at + 1 + size)));
-      at += 1 + size;
-    }
-    throw new Error('Truncated GIF block.');
-  };
-  while (offset < bytes.length) {
-    const start = offset, introducer = bytes[offset];
-    if (introducer === 0x3b) { blocks.push({ kind: 'trailer', packet: bytes.subarray(start, start + 1) }); return blocks; }
-    if (introducer === 0x2c) {
-      if (offset + 11 > bytes.length) throw new Error('Truncated GIF image.');
-      // Image descriptor (10 bytes), local colour table, LZW minimum code size, then the data sub-blocks.
-      const { end } = subBlocks(offset + 10 + colorTableSize(bytes[offset + 9]) + 1);
-      blocks.push({ kind: 'image', packet: bytes.subarray(start, end) });
-      offset = end;
-      continue;
-    }
-    if (introducer === 0x21) {
-      const label = bytes[offset + 1];
-      const { end, parts } = subBlocks(offset + 2);
-      const app = label === 0xff && parts[0]?.length === 11 ? text(parts[0]) : undefined;
-      blocks.push({ kind: 'extension', label, app, packet: bytes.subarray(start, end), payload: join(app ? parts.slice(1) : parts) });
-      offset = end;
-      continue;
-    }
-    throw new Error('Corrupt GIF block.');
-  }
-  throw new Error('GIF trailer is missing.');
-}
-/** Application extensions that affect how a GIF plays or looks: animation looping and the ICC colour profile. */
-export const isRenderingGifExtension = (block: GifBlock) => block.label === 0xf9 || block.label === 0x01
-  || (block.label === 0xff && /^(?:NETSCAPE2\.0|ANIMEXTS1\.0|ICCRGBG1012)$/.test(block.app ?? ''));
-/**
- * Lossless GIF clean: removes comments, XMP and other application extensions, and data after the trailer.
- * Frames, timing, transparency, looping and the colour profile are copied unchanged, so animation is kept.
- */
-export function stripGifMetadata(bytes: Uint8Array): Uint8Array {
-  return join(gifBlocks(bytes).filter((block) => block.kind !== 'extension' || isRenderingGifExtension(block)).map((block) => block.packet));
-}
 
-const isIccSegment = (marker: number, data: Uint8Array) => marker === 226 && text(data.subarray(0, 12)) === 'ICC_PROFILE\0';
 /**
- * Lossless JPEG clean. Keeps the compressed image, the JFIF header, Adobe colour transform, ICC colour profile,
- * and a minimal EXIF block holding only the orientation, so rotated photos display correctly without re-encoding.
- * JFIF extension thumbnails (JFXX) are dropped because they can show the uncropped original.
+ * Lossless clean. Keeps the compressed image and what decides how it looks: colour profile, colour transform, transparency,
+ * animation, and, for rotated JPEGs, a minimal EXIF block that holds only the orientation. HEIC, AVIF and TIFF files
+ * cannot be rewritten here and are converted to PNG.
  */
-export function stripJpegToEssentials(bytes: Uint8Array): Uint8Array {
-  const native = nativeExifData(bytes);
-  let orientation = 1;
-  try { if (native) orientation = Number(loadExifPacket(native)['0th']?.[piexif.ImageIFD.Orientation]) || 1; } catch { /* Unreadable EXIF has no orientation to keep. */ }
-  const insert = orientation > 1 && orientation <= 8
-    ? [jpegPacket(join([encoder.encode('Exif\0\0'), tiffBytes({ '0th': { [piexif.ImageIFD.Orientation]: orientation } })]))]
-    : [];
-  return jpegPackets(bytes, (marker, data) => marker < 224 || marker === 238 || (marker === 224 && text(data.subarray(0, 5)) === 'JFIF\0') || isIccSegment(marker, data), insert);
-}
 export async function stripAllMetadataFromBlob(blob: Blob): Promise<Blob> {
-  const bytes = new Uint8Array(await blob.arrayBuffer()), format = imageFormat(bytes);
-  if (format === 'image/jpeg') return new Blob([stripJpegToEssentials(bytes) as Uint8Array<ArrayBuffer>], { type: format });
-  if (format === 'image/png') {
-    const keep = ['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'sBIT', 'acTL', 'fcTL', 'fdAT', 'cICP', 'mDCV', 'cLLI'];
-    return new Blob([join([bytes.subarray(0, 8), ...containerPackets(bytes).filter((p) => keep.includes(p.type)).map((p) => p.packet)]) as Uint8Array<ArrayBuffer>], { type: format });
+  const source = await load(blob), { bytes, format } = source;
+  if (format === 'image/jpeg') {
+    let orientation = 1;
+    // Unreadable EXIF has no orientation to keep.
+    try { const native = nativeExifData(bytes); if (native) { const exif = readExif(native); orientation = readNumber(exif, exif.ifds['0th'].get(piexif.ImageIFD.Orientation)) ?? 1; } } catch { orientation = 1; }
+    const minimal = emptyExif();
+    if (orientation > 1 && orientation <= 8) minimal.ifds['0th'].set(piexif.ImageIFD.Orientation, encodeEntry('Short', orientation, false));
+    return blobFromParts(rewriteJpeg(bytes, renderingSegment, isEmptyExif(minimal) ? [] : [jpegPacket(JPEG.APP1, exifPacket(minimal))]), format, source);
   }
-  if (format === 'image/webp') return new Blob([rewriteWebp(bytes) as Uint8Array<ArrayBuffer>], { type: format });
-  if (format === 'image/gif') return new Blob([stripGifMetadata(bytes) as Uint8Array<ArrayBuffer>], { type: format });
+  if (format === 'image/png') return blobFromParts(rewriteContainerChunks(bytes, ({ type, packet }) => RENDERING_PNG.has(type) ? packet : null), format, source);
+  if (format === 'image/webp') return blobFromParts(rewriteWebp(bytes), format, source);
+  if (format === 'image/gif') return blobFromParts(gifBlocks(bytes).filter((block) => block.kind !== 'extension' || isRenderingGifExtension(block)).map((block) => block.packet), format, source);
   return sanitizeViaCanvas(blob);
 }
+/** Fallback for files whose metadata cannot be edited in place. Keeps camera EXIF without the location, and drops every other packet. */
 export async function stripGpsFromBlob(blob: Blob): Promise<Blob> {
-  if (imageFormat(new Uint8Array(await blob.slice(0, 40).arrayBuffer())) !== 'image/jpeg') return stripAllMetadataFromBlob(blob);
-  const dataUrl = await blobToDataUrl(blob), exif = ensureExifDicts(piexif.load(dataUrl));
-  exif.GPS = {}; delete exif['0th']![piexif.ImageIFD.GPSTag]; delete exif.Exif![piexif.ExifIFD.MakerNote];
-  exif.thumbnail = null; exif['1st'] = {};
-  const cleaned = dataUrlToBlob(piexif.insert(piexif.dump(exif), dataUrl));
-  // Secondary packets and thumbnails can carry another copy of the location.
-  const bytes = jpegPackets(new Uint8Array(await cleaned.arrayBuffer()), (marker, data) => marker < 224 || marker === 224 || marker === 238 || (marker === 225 && text(data.subarray(0, 6)) === 'Exif\0\0') || (marker === 226 && text(data.subarray(0, 12)) === 'ICC_PROFILE\0'));
-  return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' });
+  const source = await load(blob), { bytes, format } = source;
+  if (format !== 'image/jpeg') return stripAllMetadataFromBlob(blob);
+  const insert: Uint8Array[] = [];
+  try {
+    const native = nativeExifData(bytes);
+    if (native) { const exif = readExif(native); clearNativeLocation(exif); if (!isEmptyExif(exif)) insert.push(jpegPacket(JPEG.APP1, exifPacket(exif))); }
+  } catch { /* An EXIF block that cannot be read cannot be checked for a location either, so it is removed. */ }
+  return blobFromParts(rewriteJpeg(bytes, renderingSegment, insert), format, source);
 }
+export { tiffBlock };

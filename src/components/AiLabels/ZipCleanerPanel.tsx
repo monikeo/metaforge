@@ -3,7 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { useMetaForge, type ZipResultItem } from '@/lib/store';
 import { filesFromDataTransfer, importImageFiles } from '@/lib/import-files';
-import { isZipFile, summarizeZipReport, ZIP_LIMITS, ZIP_OUTCOME_LABELS, type ZipEntryResult, type ZipOutcome } from '@/lib/zip-cleaner';
+import { isZipFile, summarizeZipReport, ZIP_LIMITS, ZIP_OUTCOME_LABELS, type ZipEntryResult, type ZipOutcome } from '@/lib/zip-report';
 import { formatBytes } from '@/lib/format';
 import type { AiCleanLevel } from '@/lib/types';
 import { FileArchive, Download, FileSpreadsheet, ChevronDown, X, Square, AlertTriangle } from 'lucide-react';
@@ -62,7 +62,7 @@ export default function ZipCleanerPanel() {
       </div>
 
       {running ? (
-        <div role="status" className="p-3 rounded-xl border border-purple-500/30 bg-purple-500/10 flex flex-col gap-2">
+        <div role="status" aria-live="off" className="p-3 rounded-xl border border-purple-500/30 bg-purple-500/10 flex flex-col gap-2">
           <div className="flex items-center justify-between gap-3 text-xs">
             <span className="text-purple-100 font-semibold truncate min-w-0">{processingMessage || `Cleaning ${running.name.replace(/^Clean ZIP: /, '')}…`}</span>
             <button
@@ -170,7 +170,7 @@ function ResultRow({ item, onDownload, onReport, onRemove }: { item: ZipResultIt
           </span>
         </div>
         <div className="flex items-center gap-1 ml-auto shrink-0">
-          <button type="button" onClick={onDownload} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition touch-target sm:min-h-8">
+          <button type="button" onClick={onDownload} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 hover:bg-purple-550 text-white transition touch-target sm:min-h-8">
             <Download className="w-3.5 h-3.5" aria-hidden="true" /> Download
           </button>
           <button type="button" onClick={onReport} title="Download a CSV report of every file" aria-label={`Download the report for ${item.name}`} className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 transition touch-target sm:min-h-8 sm:min-w-8 flex items-center justify-center">

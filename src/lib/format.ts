@@ -1,8 +1,11 @@
-import { formatExifDate, metadataText } from './metadata-writer';
+import { formatExifDate, metadataText } from './metadata-text';
 
 export const isBinaryValue = (value: unknown): value is ArrayBuffer | ArrayBufferView => value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 const isLanguageAlternative = (value: unknown): value is { lang?: string; value?: unknown } =>
   !!value && typeof value === 'object' && !Array.isArray(value) && 'lang' in value && Object.keys(value).every((key) => key === 'lang' || key === 'value');
+
+/** Today's date for file names, in the time zone of the computer. */
+export const localDate = (date = new Date()) => formatExifDate(date).slice(0, 10).replaceAll(':', '-');
 
 /** One-line display text for any parsed metadata value. */
 export function formatMetadataValue(value: unknown): string {

@@ -97,6 +97,12 @@ export interface MetaFile {
   originalBlob: Blob;
   modifiedBlob: Blob | null;
   thumbnailUrl: string;
+  /** Small preview for lists: undefined until a list needs it, null when lists should use the photo itself. */
+  gridUrl?: string | null;
+  /** The browser can read this file but not draw it (TIFF and HEIC in most browsers), so a labelled placeholder is shown. */
+  noPreview?: boolean;
+  /** True once the image data lives in memory instead of the file on disk. */
+  inMemory?: boolean;
   rawMetadata: {
     file?: Record<string, any>;
     exif?: Record<string, any>;
@@ -112,7 +118,6 @@ export interface MetaFile {
   aiProvenance: AiProvenanceReport;
   seoData: SeoMetadata;
   privacyReport: PrivacyRiskReport;
-  rawHexSample?: string;
   isDirty?: boolean;
   history: MetadataHistoryItem[];
   sourceTags?: Record<string, 'Camera' | 'User' | 'AI' | 'Preset' | 'System'>;

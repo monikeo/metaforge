@@ -26,8 +26,9 @@ import AiLabelRemoverView from '@/components/AiLabels/AiLabelRemoverView';
 import { useMetaForge } from '@/lib/store';
 import { useLayoutMode } from '@/lib/use-layout-mode';
 import { filesFromDataTransfer, importImageFiles, isImageFile, namePastedImages } from '@/lib/import-files';
-import { firstText } from '@/lib/metadata-writer';
+import { firstText } from '@/lib/metadata-text';
 import BrandMark from '@/components/BrandMark';
+import ShortcutKey from '@/components/ShortcutKey';
 import {
   FileText,
   ShieldAlert,
@@ -105,7 +106,7 @@ export default function MetaForgeStudio() {
   // Keyboard navigation across images
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[aria-modal="true"]') || (e.target as HTMLElement)?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes((e.target as HTMLElement)?.tagName) || currentView !== 'studio') {
+      if (document.querySelector('[aria-modal="true"]') || (e.target as HTMLElement)?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName) || e.ctrlKey || e.metaKey || e.altKey || currentView !== 'studio') {
         return;
       }
 
@@ -170,7 +171,7 @@ export default function MetaForgeStudio() {
               <div className="flex items-center justify-between py-1.5 border-b border-neutral-800/60">
                 <span className="text-neutral-400">Command Runner</span>
                 <kbd className="px-2 py-0.5 rounded bg-neutral-800 border border-neutral-700 text-neutral-200 font-mono text-[11px]">
-                  &#8984;K or /
+                  <ShortcutKey letter="K" /> or /
                 </kbd>
               </div>
               <div className="flex items-center justify-between py-1.5">
@@ -334,7 +335,7 @@ export default function MetaForgeStudio() {
                           const prevIdx = (activeIndex - 1 + files.length) % files.length;
                           setActiveFile(files[prevIdx].id);
                         }}
-                        className="p-1.5 rounded-xl bg-neutral-800 text-neutral-400 hover:text-white touch-press"
+                        className="p-1.5 min-w-11 flex items-center justify-center shrink-0 rounded-xl bg-neutral-800 text-neutral-400 hover:text-white touch-press"
                         title="Previous photo"
                         aria-label="Previous image"
                       >
@@ -362,7 +363,7 @@ export default function MetaForgeStudio() {
                           const nextIdx = (activeIndex + 1) % files.length;
                           setActiveFile(files[nextIdx].id);
                         }}
-                        className="p-1.5 rounded-xl bg-neutral-800 text-neutral-400 hover:text-white touch-press"
+                        className="p-1.5 min-w-11 flex items-center justify-center shrink-0 rounded-xl bg-neutral-800 text-neutral-400 hover:text-white touch-press"
                         title="Next photo"
                         aria-label="Next image"
                       >
@@ -522,7 +523,7 @@ export default function MetaForgeStudio() {
                   {/* Right Column (7 cols, 58%): Tabbed Unified Inspector */}
                   <div className="flex-1 min-w-0 flex flex-col gap-3 overflow-y-auto custom-scrollbar pr-1">
                     {/* Tablet Subtabs */}
-                    <div className="shrink-0 sticky top-0 z-20 flex items-center gap-1 p-1 bg-neutral-900/95 backdrop-blur-md border border-neutral-800 rounded-xl text-xs font-semibold overflow-x-auto shadow-md">
+                    <div className="shrink-0 sticky top-0 z-20 flex items-center gap-1 p-1 bg-neutral-900/95 backdrop-blur-md border border-neutral-800 rounded-xl text-xs font-semibold overflow-x-auto shadow-md [&>button]:flex-1 [&>button]:justify-center max-lg:[&>button]:px-2 max-lg:[&>button>svg]:hidden">
                       <button
                         type="button"
                         aria-pressed={tabletInspectorTab === 'metadata'}
@@ -625,7 +626,7 @@ export default function MetaForgeStudio() {
                         {tabletInspectorTab === 'hex' && (
                           <ErrorBoundary fallbackTitle="Raw Hex Stream">
                             <RawHexViewer
-                              hexData={activeFile.rawHexSample}
+                              blob={activeFile.modifiedBlob ?? activeFile.originalBlob}
                               fileName={activeFile.name}
                               fileSize={activeFile.size}
                             />
@@ -671,6 +672,7 @@ export default function MetaForgeStudio() {
                           }}
                           className="p-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white transition touch-press"
                           title="Previous image ([)"
+                          aria-label="Previous image"
                         >
                           <ArrowLeft className="w-3.5 h-3.5" />
                         </button>
@@ -681,6 +683,7 @@ export default function MetaForgeStudio() {
                           }}
                           className="p-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white transition touch-press"
                           title="Next image (])"
+                          aria-label="Next image"
                         >
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
@@ -781,7 +784,7 @@ export default function MetaForgeStudio() {
                               {activeTab === 'hex' && (
                                 <ErrorBoundary fallbackTitle="Raw Hex Stream">
                                   <RawHexViewer
-                                    hexData={activeFile.rawHexSample}
+                                    blob={activeFile.modifiedBlob ?? activeFile.originalBlob}
                                     fileName={activeFile.name}
                                     fileSize={activeFile.size}
                                   />

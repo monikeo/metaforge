@@ -237,7 +237,7 @@ export default function PrivacyAuditor({ fileId }: PrivacyAuditorProps) {
           className="py-2.5 px-3 rounded-xl text-xs font-semibold bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-neutral-700 transition flex items-center justify-center gap-1.5 touch-target cursor-pointer active:scale-95"
         >
           <Trash2 className="w-3.5 h-3.5 text-neutral-400" />
-          Strip 100% EXIF
+          Strip All Metadata
         </button>
       </div>
     </div>

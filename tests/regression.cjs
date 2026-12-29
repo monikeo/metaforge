@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const ts = require('typescript');
-require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText, filename);
+require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename,'utf8').replaceAll('import.meta.url','__filename'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText, filename);
 global.FileReader = class {
  readAsDataURL(blob) { blob.arrayBuffer().then(buffer => { this.result=`data:${blob.type};base64,${Buffer.from(buffer).toString('base64')}`;this.onload?.(); }).catch(error=>this.onerror?.(error)); }
 };
@@ -468,9 +468,9 @@ test('AI labels: WebP C2PA and XMP chunks are removed and the container stays va
  const source=new Blob([bytes],{type:'image/webp'}),parsed=await parse(source);assert.equal(parsed.aiProvenance.status,'LABELED');
  const clean=Buffer.from(await (await removeAiMetadataFromBlob(source,parsed.rawMetadata,{level:'ai',keepAttribution:true})).arrayBuffer());
  assert.equal(clean.readUInt32LE(4),clean.length-8);const chunks=writer.containerPackets(new Uint8Array(clean));
- assert.equal(chunks.some(p=>p.type==='C2PA'||p.type==='XMP '),false);
- const flags=chunks.find(p=>p.type==='VP8X');if(flags)assert.equal(flags.data[0]&4,0,'XMP flag cleared');
- assert.equal((await parse(new Blob([clean],{type:'image/webp'}))).aiProvenance.status,'CLEAN');
+ assert.equal(chunks.some(p=>p.type==='C2PA'),false);for(const marker of ['trainedAlgorithmicMedia','AISystemUsed','Firefly','ai generated'])assert.equal(clean.includes(Buffer.from(marker)),false,`${marker} survived`);
+ const flags=chunks.find(p=>p.type==='VP8X');assert.equal(Boolean(flags.data[0]&4),chunks.some(p=>p.type==='XMP '),'XMP flag matches the chunks');
+ const result=await parse(new Blob([clean],{type:'image/webp'}));assert.equal(result.aiProvenance.status,'CLEAN');assert.equal(result.seoData.title,'Lake','ordinary XMP fields are kept');assert.deepEqual(result.seoData.keywords,['lake','dawn']);
 });
 test('AI labels: camera-signed Content Credentials are not AI labels and only the stricter levels remove them',async()=>{
  const base=Buffer.from(await fixture('jpg','image/jpeg').arrayBuffer());
@@ -632,14 +632,14 @@ test('ZIP cleaning: markers a level cannot remove fall back to a full strip, or 
  assert.equal(strict.report.counts.failed,2);assert.deepEqual(fileNames(await readZip(strict.blob)),[]);
 });
 test('ZIP cleaning: decompression bombs, forged sizes, oversized, encrypted and invalid archives are refused',async()=>{
- const source=await zipOf([['big.bin',new Uint8Array(3*1024*1024)],['photo.png',await bytesOf(fixture('png','image/png'))]]);
+ const source=await zipOf([['big.zip',new Uint8Array(3*1024*1024)],['photo.png',await bytesOf(fixture('png','image/png'))]]);
  const limited=await cleanZipArchive(source,'b.zip',ZIP_OPTIONS,{limits:{otherBytes:1024*1024}});
- assert.equal(limited.report.entries.find(e=>e.path==='big.bin').outcome,'failed');assert.equal(limited.report.entries.find(e=>e.path==='photo.png').outcome,'clean');
+ assert.equal(limited.report.entries.find(e=>e.path==='big.zip').outcome,'failed');assert.equal(limited.report.entries.find(e=>e.path==='photo.png').outcome,'clean');
  // The directory claims 10 bytes; the stream still stops at the limit.
- const forged=Buffer.from(await source.arrayBuffer()),at=forged.lastIndexOf(Buffer.from('big.bin'))-46;
+ const forged=Buffer.from(await source.arrayBuffer()),at=forged.lastIndexOf(Buffer.from('big.zip'))-46;
  assert.equal(forged.readUInt32LE(at),0x02014b50);forged.writeUInt32LE(10,at+24);
  const forgedResult=await cleanZipArchive(new Blob([forged]),'forged.zip',ZIP_OPTIONS,{limits:{otherBytes:1024*1024}});
- assert.match(forgedResult.report.entries.find(e=>e.path==='big.bin').note,/Larger than 1 MB/);
+ assert.match(forgedResult.report.entries.find(e=>e.path==='big.zip').note,/Larger than 1 MB/);
  await assert.rejects(()=>cleanZipArchive(new Blob([forged]),'forged.zip',ZIP_OPTIONS,{limits:{totalBytes:1024*1024}}),/expands to more than 1 MB/);
  await assert.rejects(()=>cleanZipArchive(source,'b.zip',ZIP_OPTIONS,{limits:{entries:1}}),/more than 1 files/);
  await assert.rejects(()=>cleanZipArchive(source,'b.zip',ZIP_OPTIONS,{limits:{archiveBytes:1000}}),/larger than 0 MB/);

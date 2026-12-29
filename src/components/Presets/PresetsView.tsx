@@ -4,6 +4,7 @@ import ModalOverlay from '@/components/ModalOverlay';
 
 import React, { useState, useRef } from 'react';
 import { BUILT_IN_PRESET_IDS, validatePreset, useMetaForge } from '@/lib/store';
+import { localDate } from '@/lib/format';
 import { 
   Sliders, 
   Plus, 
@@ -86,7 +87,7 @@ export default function PresetsView() {
   const handleExportPresets = () => {
     const dataStr = JSON.stringify(presets, null, 2);
     const blob = new Blob([dataStr], { type: 'application/json;charset=utf-8' });
-    saveAs(blob, `metaforge-presets-${new Date().toISOString().split('T')[0]}.json`);
+    saveAs(blob, `metaforge-presets-${localDate()}.json`);
     addToast({
       type: 'info',
       title: 'Presets Exported',
@@ -150,8 +151,10 @@ export default function PresetsView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-          <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-xl p-1 text-xs font-semibold">
+          <div role="group" aria-label="Apply presets to" className="flex items-center bg-neutral-900 border border-neutral-800 rounded-xl p-1 text-xs font-semibold">
             <button
+              type="button"
+              aria-pressed={selectedTarget === 'all'}
               onClick={() => setSelectedTarget('all')}
               className={`px-3 py-1.5 rounded-lg transition touch-target sm:min-h-0 sm:min-w-0 ${
                 selectedTarget === 'all' ? 'bg-neutral-800 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
@@ -160,6 +163,8 @@ export default function PresetsView() {
               All ({files.length})
             </button>
             <button
+              type="button"
+              aria-pressed={selectedTarget === 'active'}
               onClick={() => setSelectedTarget('active')}
               className={`px-3 py-1.5 rounded-lg transition touch-target sm:min-h-0 sm:min-w-0 ${
                 selectedTarget === 'active' ? 'bg-neutral-800 text-white shadow-xs' : 'text-neutral-400 hover:text-white'
@@ -190,7 +195,7 @@ export default function PresetsView() {
 
             <button
               onClick={() => setIsModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white transition shadow-lg touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-550 text-white transition shadow-lg touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               New Preset
@@ -291,8 +296,9 @@ export default function PresetsView() {
 
             <form onSubmit={handleCreatePreset} className="flex flex-col gap-3 text-xs">
               <div className="flex flex-col gap-1">
-                <label className="font-semibold text-neutral-300">Preset Name</label>
+                <label className="font-semibold text-neutral-300" htmlFor="preset-name">Preset Name</label>
                 <input
+                  id="preset-name"
                   type="text"
                   required
                   placeholder="e.g. Agency Client Batch Preset"
@@ -304,8 +310,9 @@ export default function PresetsView() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
-                  <label className="font-semibold text-neutral-300">Category</label>
+                  <label className="font-semibold text-neutral-300" htmlFor="preset-category">Category</label>
                   <select
+                    id="preset-category"
                     value={category}
                     onChange={(e: any) => setCategory(e.target.value)}
                     className="px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-xl text-neutral-200 focus:outline-none min-h-[40px] sm:min-h-0"
@@ -320,8 +327,9 @@ export default function PresetsView() {
                 </div>
 
                 <div className="flex flex-col gap-1">
-                  <label className="font-semibold text-neutral-300">Artist / Creator Tag</label>
+                  <label className="font-semibold text-neutral-300" htmlFor="preset-artist">Artist / Creator Tag</label>
                   <input
+                    id="preset-artist"
                     type="text"
                     placeholder="Studio or Author"
                     value={artist}
@@ -332,8 +340,9 @@ export default function PresetsView() {
               </div>
 
               <div className="flex flex-col gap-1">
-                <label className="font-semibold text-neutral-300">Copyright Notice</label>
+                <label className="font-semibold text-neutral-300" htmlFor="preset-copyright">Copyright Notice</label>
                 <input
+                  id="preset-copyright"
                   type="text"
                   placeholder="© 2026 Brand Name. All rights reserved."
                   value={copyright}
@@ -343,8 +352,9 @@ export default function PresetsView() {
               </div>
 
               <div className="flex flex-col gap-1">
-                <label className="font-semibold text-neutral-300">Keywords (Comma-separated)</label>
+                <label className="font-semibold text-neutral-300" htmlFor="preset-keywords">Keywords (Comma-separated)</label>
                 <input
+                  id="preset-keywords"
                   type="text"
                   placeholder="e.g. editorial, portrait, nature, travel"
                   value={keywords}
@@ -398,7 +408,7 @@ export default function PresetsView() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl font-bold bg-purple-600 hover:bg-purple-500 text-white shadow-md touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
+                  className="px-4 py-2 rounded-xl font-bold bg-purple-600 hover:bg-purple-550 text-white shadow-md touch-target sm:min-h-0 sm:min-w-0 cursor-pointer"
                 >
                   Save Preset
                 </button>

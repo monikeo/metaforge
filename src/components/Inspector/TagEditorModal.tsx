@@ -5,7 +5,7 @@ import ModalOverlay from '@/components/ModalOverlay';
 import React, { useState, useEffect, useCallback } from 'react';
 import { X, Check, Plus } from 'lucide-react';
 import { editableMetadataValue } from '@/lib/format';
-import { isExifDateTag } from '@/lib/metadata-writer';
+import { isExifDateTag } from '@/lib/metadata-text';
 
 interface TagEditorModalProps {
   isOpen: boolean;
@@ -200,7 +200,7 @@ export default function TagEditorModal({
                       key={sugg}
                       type="button"
                       onClick={() => setCurrentKey(sugg)}
-                      className="px-2 py-1 rounded-md bg-neutral-800 hover:bg-neutral-700 text-[10px] font-mono text-neutral-300 transition"
+                      className="px-2 py-1 min-h-6 rounded-md bg-neutral-800 hover:bg-neutral-700 text-[10px] font-mono text-neutral-300 transition"
                     >
                       {sugg}
                     </button>
@@ -259,7 +259,7 @@ export default function TagEditorModal({
             <button
               type="submit"
               disabled={!currentKey.trim() || isSaving}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white flex items-center justify-center gap-1.5 transition touch-target sm:min-h-0 sm:min-w-0 cursor-pointer shadow-md"
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-550 disabled:opacity-50 text-white flex items-center justify-center gap-1.5 transition touch-target sm:min-h-0 sm:min-w-0 cursor-pointer shadow-md"
             >
               <Check className="w-3.5 h-3.5" />
               {isSaving ? 'Saving…' : isNew ? 'Create Tag' : 'Save Tag'}

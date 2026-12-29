@@ -42,7 +42,7 @@ export default function AiLabelSummary({ file }: { file: MetaFile }) {
           type="button"
           disabled={isProcessing}
           onClick={() => { void removeAiLabels(file.id); }}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition touch-target sm:min-h-8"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 hover:bg-purple-550 text-white transition touch-target sm:min-h-8"
         >
           <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
           Remove AI labels

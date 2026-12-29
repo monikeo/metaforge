@@ -17,6 +17,8 @@
   --breakpoint-xs: 30rem;
   --color-neutral-750: oklch(0.32 0 0);
   --color-neutral-850: oklch(0.237 0 0);
+  /* Hover shade of the main buttons. White text on Tailwind's purple-500 is 4.1:1, just short of the 4.5:1 it needs. */
+  --color-purple-550: oklch(0.595 0.28 303.5);
   /* Tailwind's neutral-500 is 3.8:1 on these dark surfaces, below the 4.5:1 small text needs. It is used almost only for text. */
   --color-neutral-500: oklch(0.66 0 0);
 }
@@ -221,6 +223,8 @@ input, textarea, select { min-width: 0; }
 @media (pointer: coarse) {
   button, a[title] { min-height: 44px; }
   button[title] { min-width: 44px; }
+  /* The extra width would otherwise leave icon-only buttons with the icon on the left. */
+  button > svg:only-child { margin-inline: auto; }
   .group button { opacity: 1; }
 }
 @media (max-width: 767px) {

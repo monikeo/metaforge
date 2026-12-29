@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const exifr=require('exifr');
+const {collectPageErrors}=require('./page-errors.cjs');
 const {webkit,devices}=require('playwright');
 const base=process.env.BASE_URL||'http://127.0.0.1:3100';
 (async()=>{
@@ -9,7 +10,7 @@ const base=process.env.BASE_URL||'http://127.0.0.1:3100';
  try{
   for(const name of ['iPad (gen 11)','iPad Pro 11','iPhone 13']){
    const context=await browser.newContext({...devices[name],reducedMotion:'reduce',acceptDownloads:true});
-   const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
+   const page=await context.newPage(),errors=[];collectPageErrors(page,errors);
    page.setDefaultTimeout(15000);
    try{
     await page.goto(base);

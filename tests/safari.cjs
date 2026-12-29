@@ -40,7 +40,11 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
  const heading=text=>visible(By.xpath(`//*[self::h1 or self::h2 or self::h3][normalize-space(.)=${JSON.stringify(text)}]`));
  const fill=async(selector,value)=>{
   const element=await css(selector);
-  await element.sendKeys(Key.COMMAND,'a',Key.NULL,Key.BACK_SPACE);
+  // No modifier keys: a Command key that SafariDriver fails to release would turn every following letter into a shortcut.
+  if(await element.getProperty('value')){
+   await driver.executeScript('arguments[0].focus();arguments[0].select()',element);
+   await element.sendKeys(Key.BACK_SPACE);
+  }
   await driver.wait(async()=>await(await css(selector)).getProperty('value')==='',5000,`Native Safari did not clear ${selector}.`);
   let entered='';
   for(const character of value){
@@ -50,8 +54,10 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
   }
   assert.equal(await(await css(selector)).getProperty('value'),value,'Native Safari did not enter the complete test input.');
  };
+ // Set by the preflight: SafariDriver versions differ in which kind of tap reaches the page.
+ let touchPointer=true;
  const tap=async element=>{
-  if(isIPad){
+  if(isIPad&&touchPointer){
    await driver.executeAsyncScript(function(element,done){element.scrollIntoView({block:'center',inline:'center',behavior:'instant'});requestAnimationFrame(()=>requestAnimationFrame(done))},element);
    const finger=new Pointer('ipad-finger',Pointer.Type.TOUCH);
    // Keep the release at the down coordinate with older iOS runtimes (WebKit 317834@main).
@@ -94,15 +100,22 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
   if(!isIPad)await driver.manage().window().setRect({width:1440,height:1000});
   const capabilities=await driver.getCapabilities();
   console.log(`Native ${isIPad?'iPadOS':'macOS'} Safari ${capabilities.get('browserVersion')}`);
-  await driver.get(isIPad?'data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Independent native touch check</title><body></body>'):base);
+  // A blank page tells a driver that delivers no input apart from an app that ignores it.
+  await driver.get('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Independent native input check</title><body></body>'));
   await observePage();
   if(isIPad){
    await driver.executeScript('window.__qaProbe=0;const probe=document.createElement("button");probe.id="native-input-probe";probe.textContent="Native touch input check";probe.style.cssText="position:fixed;left:40%;top:40%;width:160px;height:60px;z-index:9999;background:white;color:black";probe.onclick=()=>window.__qaProbe++;document.body.append(probe)');
+   const clicked=()=>driver.wait(async()=>await driver.executeScript('return window.__qaProbe>0'),5000,'Native iPadOS input blocked: SafariDriver delivered no click on a blank page independent of the app.');
    await tap(await css('#native-input-probe'));
-   await driver.wait(async()=>await driver.executeScript('return window.__qaProbe>0'),5000,'Native iPadOS input blocked: SafariDriver delivered no click on a blank page independent of the app.');
-   console.log('PASS native iPadOS: independent touch input preflight');
-   await driver.get(base);await observePage();
+   await clicked().catch(async()=>{touchPointer=false;await tap(await css('#native-input-probe'));await clicked()});
+   console.log(`PASS native iPadOS: independent touch input preflight (${touchPointer?'touch pointer':'element click'})`);
   }
+  await driver.executeScript('const field=document.createElement("input");field.id="native-key-probe";document.body.append(field);window.__qaKeys=[];field.addEventListener("keydown",event=>window.__qaKeys.push(event.key+(event.metaKey?" with Command":"")))');
+  await(await css('#native-key-probe')).sendKeys('Sa');
+  await driver.wait(async()=>await(await css('#native-key-probe')).getProperty('value')==='Sa',5000,'Native Safari input blocked: SafariDriver did not type into a blank page independent of the app.')
+   .catch(async error=>{console.error('Keys received',await driver.executeScript('return window.__qaKeys'));throw error});
+  console.log('PASS Safari: independent keyboard input preflight');
+  await driver.get(base);await observePage();
   for(const view of [['dashboard','Dashboard','Home'],['compare','Metadata Compare','Compare'],['presets','Presets Manager','Presets'],['jobs','Batch Processing','More'],['studio','Studio Workstation','Studio']])await nav(...view);
   await nav('dashboard','Dashboard','Home');await nav('presets','Presets Manager','Presets');
   await driver.navigate().back();await heading('MetaForge SaaS Operations Console');

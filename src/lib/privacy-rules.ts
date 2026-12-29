@@ -12,7 +12,8 @@ export function analyzePrivacyRisks(metadata: Record<string, any>, nativeMetadat
     seen.add(obj);
     for (const [key, value] of Object.entries(obj)) {
       const fullKey = prefix ? `${prefix}.${key}` : key;
-      if (value !== null && value !== undefined) {
+      // Binary blocks such as MakerNotes have no names to look at, and walking them byte by byte takes longer than everything else.
+      if (value !== null && value !== undefined && !ArrayBuffer.isView(value)) {
         if (typeof value === 'object' && !(value instanceof Date) && !Array.isArray(value)) {
           traverse(value, fullKey, depth + 1);
         } else {

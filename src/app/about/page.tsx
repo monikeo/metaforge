@@ -77,7 +77,7 @@ export default function AboutPage() {
             href="https://vercel.com/new"
             target="_blank"
             rel="noreferrer"
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition shadow-md"
+            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-550 text-white transition shadow-md"
           >
             Deploy to Vercel
             <ExternalLink className="w-3 h-3" />
@@ -408,7 +408,7 @@ export default function AboutPage() {
             <div className="p-4 rounded-xl bg-neutral-900/60 border border-neutral-800 flex flex-col gap-1.5">
               <h3 className="text-xs font-bold text-white">Does stripping GPS reduce visual quality?</h3>
               <p className="text-xs text-neutral-400 leading-relaxed">
-                JPEG GPS removal usually preserves the compressed pixels. Secondary metadata and thumbnails are also removed to avoid duplicate locations. Full cleaning of rotated JPEGs may re-encode pixels to preserve orientation. Other formats may be converted to PNG.
+                JPEG GPS removal usually preserves the compressed pixels. Secondary metadata and thumbnails are also removed to avoid duplicate locations. Full cleaning keeps the pixels, the colour profile, and the orientation. HEIC, AVIF, and TIFF files are converted to PNG.
               </p>
             </div>
           </div>
@@ -425,7 +425,7 @@ export default function AboutPage() {
 
           <Link
             href="/"
-            className="px-6 py-3 rounded-2xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-sm shadow-xl transition shrink-0"
+            className="px-6 py-3 rounded-2xl bg-purple-600 hover:bg-purple-550 text-white font-bold text-sm shadow-xl transition shrink-0"
           >
             Launch MetaForge Studio
           </Link>
@@ -435,10 +435,10 @@ export default function AboutPage() {
         <footer className="border-t border-neutral-800 pt-6 pb-12 flex flex-col sm:flex-row items-center justify-between text-xs text-neutral-500 gap-4">
           <p>© {buildYear} MetaForge Studio. Released under the MIT License.</p>
           <div className="flex items-center gap-4">
-            <Link href="/" className="hover:text-white transition">Studio</Link>
-            <Link href="/about" className="hover:text-white transition">Architecture</Link>
-            <Link href="/tutorial" className="hover:text-white transition">Tutorial</Link>
-            <a href="https://github.com/monikeo/metaforge" target="_blank" rel="noreferrer" className="hover:text-white transition">GitHub</a>
+            <Link href="/" className="inline-flex items-center min-h-6 hover:text-white transition">Studio</Link>
+            <Link href="/about" className="inline-flex items-center min-h-6 hover:text-white transition">Architecture</Link>
+            <Link href="/tutorial" className="inline-flex items-center min-h-6 hover:text-white transition">Tutorial</Link>
+            <a href="https://github.com/monikeo/metaforge" target="_blank" rel="noreferrer" className="inline-flex items-center min-h-6 hover:text-white transition">GitHub</a>
           </div>
         </footer>
       </main>

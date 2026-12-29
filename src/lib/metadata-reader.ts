@@ -1,10 +1,17 @@
 import exifr from 'exifr';
 import type { AiProvenanceReport, AiWorkflowInfo, MetaFile, PrivacyRiskReport } from './types';
 import { analyzePrivacyRisks } from './privacy-rules';
-import { scanAiProvenance } from './ai-provenance';
-import { imageFormat, containerPackets, readEmbeddedSnapshot, readNativeUserComment, firstText, textList, MIRRORED_SNAPSHOT_FIELDS } from './metadata-writer';
+import { isPromptKey, scanAiProvenance, type Region } from './ai-provenance';
+import { bytesOf, encodeText, inflateBytes, join, latin1, utf8 } from './bytes';
+import { heifMetadata } from './heif';
+import { isExifSegment, isIccSegment, JPEG, jpegPacket, jpegSegments, jpegXmpPackets } from './jpeg';
+import { buildMetaFile, checkImageSize } from './meta-file';
+import { imageFormat, containerPackets, gifBlocks, isPngText, isRawProfileKey, MIRRORED_SNAPSHOT_FIELDS, nativeExifData, PNG_XMP_KEY, pngChunk, pngTextKey, readEmbeddedSnapshot, readNativeUserComment } from './metadata-writer';
+import { readExif, tiffBlock, writeExif } from './tiff';
+import { parseXmp } from './xmp';
 
-const pngWarnings = new WeakMap<Blob, string>();
+/** Largest text, XMP packet and EXIF block that is read. Larger ones are reported as unreadable rather than skipped silently. */
+const TEXT_LIMIT = 8 * 1024 * 1024, EXIF_LIMIT = 4 * 1024 * 1024;
 
 /**
  * EXIF UserComment starts with an 8-byte character code. exifr returns the raw bytes as a string,
@@ -32,70 +39,84 @@ export function decodeUserComment(value: unknown, littleEndian?: boolean): unkno
   return value;
 }
 
-async function inflateText(bytes: Uint8Array): Promise<string> {
-  const reader = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > 2 * 1024 * 1024) throw new Error('Compressed metadata exceeds the 2 MB text limit.');
-      parts.push(value);
-    }
-  } finally { await reader.cancel(); }
-  return new TextDecoder().decode(await new Blob(parts as BlobPart[]).arrayBuffer());
+interface PngTextContent {
+  /** Text by keyword. The values of a repeated keyword are joined, so none is hidden behind the last one. */
+  text: Record<string, string>;
+  /** Keywords whose text is damaged or too large to read. */
+  unreadable: string[];
+  /** XMP packets, and whether they were compressed (compressed packets cannot be searched in the file itself). */
+  xmp: { xml: string; compressed: boolean }[];
 }
-
-export async function parsePngTextChunks(file: Blob): Promise<Record<string, string>> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (imageFormat(bytes) !== 'image/png') return {};
-  const result: Record<string, string> = Object.create(null);
+async function readPngText(bytes: Uint8Array): Promise<PngTextContent> {
+  const content: PngTextContent = { text: Object.create(null), unreadable: [], xmp: [] };
   for (const { type, data } of containerPackets(bytes)) {
-    if (!['tEXt', 'zTXt', 'iTXt'].includes(type)) continue;
-    if (data.length > 2 * 1024 * 1024) { pngWarnings.set(file, 'Some PNG text metadata exceeded the inspection limit. Sanitize before sharing.'); continue; }
-    const separator = data.indexOf(0);
-    if (separator < 1 || separator > 79) continue;
-    const key = new TextDecoder('latin1').decode(data.subarray(0, separator));
-    if (key === 'XML:com.adobe.xmp') continue;
+    if (!isPngText(type)) continue;
+    const key = pngTextKey(data), start = key.length + 1;
+    if (!key) continue;
     try {
-      if (type === 'tEXt') result[key] = new TextDecoder('latin1').decode(data.subarray(separator + 1));
-      if (type === 'zTXt' && data[separator + 1] === 0) result[key] = await inflateText(data.subarray(separator + 2));
+      let value: Uint8Array = data.subarray(start), compressed = type === 'zTXt';
+      if (type === 'zTXt') value = data[start] === 0 ? data.subarray(start + 1) : new Uint8Array(0);
       if (type === 'iTXt') {
-        const languageEnd = data.indexOf(0, separator + 3);
-        const translatedEnd = languageEnd < 0 ? -1 : data.indexOf(0, languageEnd + 1);
+        // Compression flag, compression method, language tag, translated keyword, then the text.
+        const languageEnd = data.indexOf(0, start + 2), translatedEnd = languageEnd < 0 ? -1 : data.indexOf(0, languageEnd + 1);
         if (translatedEnd < 0) continue;
-        const content = data.subarray(translatedEnd + 1);
-        result[key] = data[separator + 1] === 1 ? await inflateText(content) : new TextDecoder().decode(content);
+        compressed = data[start] === 1;
+        value = data.subarray(translatedEnd + 1);
       }
-    } catch { pngWarnings.set(file, 'Some compressed PNG metadata could not be inspected. Sanitize before sharing.'); }
+      if (compressed) value = await inflateBytes(value, TEXT_LIMIT);
+      else if (value.length > TEXT_LIMIT) throw new Error('PNG text exceeds the reading limit.');
+      if (key === PNG_XMP_KEY) { content.xmp.push({ xml: utf8(value), compressed }); continue; }
+      const decoded = type === 'iTXt' || type === 'zTXt' ? utf8(value) : latin1(value);
+      content.text[key] = key in content.text ? `${content.text[key]}\n${decoded}` : decoded;
+    } catch { if (!content.unreadable.includes(key)) content.unreadable.push(key); }
   }
-  return result;
+  return content;
+}
+export async function parsePngTextChunks(file: Blob): Promise<Record<string, string>> {
+  const bytes = await bytesOf(file);
+  return imageFormat(bytes) === 'image/png' ? (await readPngText(bytes)).text : {};
+}
+/** Decodes an ImageMagick "Raw profile type …" value: the profile name, its length, then hexadecimal bytes. */
+export function decodeRawProfile(value: string): Uint8Array {
+  const [, , ...lines] = value.trim().split('\n'), hex = lines.join('').replace(/[^0-9a-f]/gi, '');
+  const digit = (index: number) => { const code = hex.charCodeAt(index); return code < 58 ? code - 48 : (code | 32) - 87; };
+  return Uint8Array.from({ length: hex.length >> 1 }, (_, index) => (digit(index * 2) << 4) | digit(index * 2 + 1));
 }
 
-export function seoFromRaw(raw: Record<string, any>) {
-  const keywords = [raw.iptc?.Keywords, raw.xmp?.subject].map(textList).find((list) => list.length) ?? [];
-  return {
-    title: firstText(raw.iptc?.Headline, raw.iptc?.ObjectName, raw.xmp?.title, raw.xmp?.Headline),
-    caption: firstText(raw.iptc?.Caption, raw.xmp?.description, raw.exif?.ImageDescription),
-    altText: firstText(raw.xmp?.altText, raw.xmp?.AltTextAccessibility),
-    keywords: [...new Set(keywords)]
-  };
+const EXIFR_OPTIONS = { tiff: true, icc: true, iptc: true, jfif: true, ihdr: true, exif: true, gps: true, makerNote: true, userComment: true, translateKeys: true, reviveValues: true, translateValues: false, sanitize: false, mergeOutput: false };
+interface ParsedBlocks { blocks: Record<string, any>; /** exifr lists its errors in the result instead of throwing them. */ failed: boolean }
+async function parseBlocks(bytes: Uint8Array, options: object = { xmp: false }): Promise<ParsedBlocks> {
+  const { errors, ...blocks } = await exifr.parse(bytes.slice().buffer as ArrayBuffer, { ...EXIFR_OPTIONS, ...options }) ?? {};
+  return { blocks, failed: Boolean(errors?.length) };
 }
+/** Parses an EXIF block after checking every count and offset. Damaged entries are left out, because following them could take forever. */
+async function parseExifBlock(data: Uint8Array): Promise<{ raw: Record<string, any>; damaged: boolean }> {
+  if (data.length > EXIF_LIMIT) return { raw: {}, damaged: true };
+  try {
+    const exif = readExif(data);
+    const { blocks, failed } = await parseBlocks(exif.damaged ? writeExif(exif) : tiffBlock(data));
+    return { raw: blocks, damaged: exif.damaged || failed };
+  } catch { return { raw: {}, damaged: true }; }
+}
+/** Wraps blocks in a minimal JPEG, so exifr reads them without walking the whole file. */
+const wrapJpeg = (segments: Uint8Array[]) => join([new Uint8Array([255, 0xd8]), ...segments, new Uint8Array([255, JPEG.EOI])]);
+/** A colour profile split into as many JPEG segments as it needs. */
+const iccSegments = (profile: Uint8Array) => { const size = 60000, count = Math.ceil(profile.length / size); return Array.from({ length: count }, (_, index) => jpegPacket(JPEG.APP2, join([encodeText('ICC_PROFILE\0'), new Uint8Array([index + 1, count]), profile.subarray(index * size, (index + 1) * size)]))); };
+const photoshopSegment = (data: Uint8Array) => jpegPacket(JPEG.APP13, latin1(data.subarray(0, 9)) === 'Photoshop' ? data : join([encodeText('Photoshop 3.0\0'), data]));
 
-// Blocks exifr returns for containers and IFDs. Every other top-level block is an XMP namespace (dc, photoshop, Iptc4xmpCore...).
-const NON_XMP_BLOCKS = new Set(['ifd0', 'ifd1', 'exif', 'gps', 'interop', 'iptc', 'icc', 'jfif', 'ihdr', 'makerNote', 'userComment', 'xmp', 'thumbnail', 'pngChunks', 'file']);
-/** With mergeOutput disabled, exifr reports each XMP namespace separately. The app reads them from one xmp block. */
-function foldXmpNamespaces(raw: Record<string, any>): void {
-  const xmp: Record<string, any> = { ...(raw.xmp && typeof raw.xmp === 'object' ? raw.xmp : {}) };
-  for (const [key, value] of Object.entries(raw)) {
-    if (NON_XMP_BLOCKS.has(key) || !value || typeof value !== 'object' || Array.isArray(value) || ArrayBuffer.isView(value)) continue;
-    delete raw[key];
-    if (key === 'mf') continue; // MetaForge's own snapshot is read and validated separately.
-    for (const [field, item] of Object.entries(value)) if (!(field in xmp)) xmp[field] = item;
+type RawMetadata = Record<string, any>;
+/** Adds blocks and fields that are missing, so the native values of the file always win. */
+function fillMissing(target: RawMetadata, source: RawMetadata): void {
+  for (const [key, value] of Object.entries(source)) {
+    if (value && typeof value === 'object' && !Array.isArray(value) && !ArrayBuffer.isView(value) && !(value instanceof Date)) target[key] = { ...value, ...target[key] };
+    else target[key] ??= value;
   }
-  if (Object.keys(xmp).length) raw.xmp = xmp;
+}
+/** Merges an XMP packet: camera fields join the EXIF block, and every other namespace joins one xmp block. */
+function mergeXmp(raw: RawMetadata, xml: string): void {
+  const { tiff = {}, exif = {}, mf: _snapshot, ...namespaces } = parseXmp(xml);
+  fillMissing(raw, { ...(Object.keys(tiff).length ? { ifd0: tiff } : {}), ...(Object.keys(exif).length ? { exif } : {}) });
+  for (const fields of Object.values(namespaces)) raw.xmp = { ...fields, ...raw.xmp };
 }
 
 export function detectAiWorkflow(metadata: any, pngChunks: Record<string, string> = {}): AiWorkflowInfo {
@@ -111,7 +132,7 @@ export function detectAiWorkflow(metadata: any, pngChunks: Record<string, string
     workflow: pngChunks.workflow || metadata?.workflow || ''
   };
 
-  const serialized = JSON.stringify(combined);
+  const serialized = JSON.stringify(combined, (_key, value) => ArrayBuffer.isView(value) ? undefined : value);
 
   // 1. ComfyUI Detection
   const hasComfyPrompt = JSON.stringify(combined.prompt).includes('class_type') && JSON.stringify(combined.prompt).includes('inputs');
@@ -227,39 +248,6 @@ export function detectAiWorkflow(metadata: any, pngChunks: Record<string, string
   };
 }
 
-export function generateHexSample(buffer: ArrayBuffer, bytesCount = 512): string {
-  const bytes = new Uint8Array(buffer.slice(0, Math.min(buffer.byteLength, bytesCount)));
-  let result = '';
-  const lineSize = 16;
-
-  for (let i = 0; i < bytes.length; i += lineSize) {
-    const offsetHex = i.toString(16).padStart(6, '0').toUpperCase();
-    const chunk = bytes.slice(i, i + lineSize);
-    
-    // Hex representations
-    const hexParts: string[] = [];
-    for (let j = 0; j < lineSize; j++) {
-      if (j < chunk.length) {
-        hexParts.push(chunk[j].toString(16).padStart(2, '0').toUpperCase());
-      } else {
-        hexParts.push('  ');
-      }
-    }
-    const hexStr = hexParts.slice(0, 8).join(' ') + '  ' + hexParts.slice(8).join(' ');
-
-    // ASCII representation
-    let asciiStr = '';
-    for (let j = 0; j < chunk.length; j++) {
-      const byte = chunk[j];
-      asciiStr += (byte >= 32 && byte <= 126) ? String.fromCharCode(byte) : '.';
-    }
-
-    result += `${offsetHex}  ${hexStr}  |${asciiStr}|\n`;
-  }
-
-  return result;
-}
-
 export interface MetadataScan {
   format: string;
   rawMetadata: MetaFile['rawMetadata'];
@@ -270,166 +258,111 @@ export interface MetadataScan {
 
 /**
  * Reads and analyses an image's metadata without decoding the picture: AI labels, AI workflow, and privacy findings.
- * Used for every import, and on its own to verify cleaned files in bulk (ZIP cleaning), where decoding would be wasted.
+ * Runs in a worker for the app, and again on every cleaned file to verify what will be downloaded.
  */
-export async function scanImageMetadata(file: Blob, preloaded?: ArrayBuffer): Promise<MetadataScan> {
-  const buffer = preloaded ?? await file.arrayBuffer();
-  if (!buffer.byteLength) throw new Error('The image is empty.');
-  const format = imageFormat(new Uint8Array(buffer));
-  const embedded = readEmbeddedSnapshot(new Uint8Array(buffer));
-
-  // Parse PNG chunks if PNG
-  let pngChunks: Record<string, string> = {};
-  if (format === 'image/png') {
-    pngChunks = await parsePngTextChunks(file);
-  }
-
-  // Parse with exifr
-  let rawMetadata: Record<string, any> = {};
-  let inspectionWarning = pngWarnings.get(file) || '';
+export async function scanImageMetadata(file: Blob): Promise<MetadataScan> {
+  const bytes = await bytesOf(file);
+  if (!bytes.length) throw new Error('The image is empty.');
+  const format = imageFormat(bytes), embedded = readEmbeddedSnapshot(bytes);
+  const raw: RawMetadata = {}, unpacked: Region[] = [], xmpPackets: string[] = [];
+  let warning = '', png: PngTextContent | null = null;
+  const warn = (message: string) => { warning ||= message; };
+  const UNREADABLE = 'Some metadata blocks could not be read. Sanitize the image before sharing it.';
+  const addBlocks = async (data: Uint8Array, options?: object) => {
+    const { blocks, failed } = await parseBlocks(data, options);
+    if (failed) warn(UNREADABLE);
+    fillMissing(raw, blocks);
+    return blocks;
+  };
+  const addExif = async (data: Uint8Array) => {
+    const parsed = await parseExifBlock(data);
+    if (parsed.damaged) warn('Some EXIF entries are damaged and were skipped. Sanitize the image before sharing it.');
+    fillMissing(raw, parsed.raw);
+  };
+  let native: Uint8Array | null = null;
   try {
-    let input = buffer;
-    if (format === 'image/webp') {
-      const exif = containerPackets(new Uint8Array(buffer)).find((packet) => packet.type === 'EXIF');
-      if (exif) {
-        const data = exif.data[0] === 69 ? exif.data.subarray(6) : exif.data;
-        input = data.slice().buffer as ArrayBuffer;
-      } else input = new ArrayBuffer(0);
-      const xmp = containerPackets(new Uint8Array(buffer)).find((packet) => packet.type === 'XMP ');
-      if (xmp && typeof DOMParser !== 'undefined') {
-        const document = new DOMParser().parseFromString(new TextDecoder().decode(xmp.data), 'application/xml');
-        if (document.querySelector('parsererror')) inspectionWarning = 'Some XMP metadata could not be read.';
-        else {
-          rawMetadata.xmp = {};
-          for (const node of Array.from(document.getElementsByTagName('*'))) {
-            if (node.localName === 'Metadata') continue;
-            const values = Array.from(node.getElementsByTagNameNS('*', 'li')).map((item) => item.textContent || '');
-            if (node.namespaceURI === 'http://purl.org/dc/elements/1.1/' && values.length) rawMetadata.xmp[node.localName] = node.localName === 'subject' ? values : values[0];
-            else if (!node.children.length) rawMetadata.xmp[node.localName] = node.textContent || '';
-            for (const attribute of Array.from(node.attributes)) if (!attribute.name.startsWith('xmlns') && !attribute.name.startsWith('rdf:')) rawMetadata.xmp[attribute.localName] = attribute.value;
-          }
-        }
+    native = nativeExifData(bytes);
+    if (native) await addExif(native);
+    if (format === 'image/jpeg') {
+      const segments = jpegSegments(bytes), blocks = segments.filter((segment) => (segment.marker === JPEG.APP0 || segment.marker === JPEG.APP13 || isIccSegment(segment)) && !segment.afterScan);
+      if (blocks.length) await addBlocks(wrapJpeg(blocks.map(({ start, end }) => bytes.subarray(start, end))));
+      // Readers only use the first EXIF block. Others can still give away a location or a serial number.
+      for (const segment of segments) if (isExifSegment(segment) && segment.data !== native) await addExif(segment.data);
+      xmpPackets.push(...jpegXmpPackets(bytes));
+    } else if (format === 'image/png') {
+      png = await readPngText(bytes);
+      const head = containerPackets(bytes).filter((packet) => packet.type === 'IHDR' || packet.type === 'iCCP').map((packet) => packet.packet);
+      await addBlocks(join([bytes.subarray(0, 8), ...head, pngChunk('IEND', new Uint8Array(0))])).catch(() => {});
+      for (const { xml, compressed } of png.xmp) { xmpPackets.push(xml); if (compressed) unpacked.push({ location: 'PNG XMP chunk', data: encodeText(xml), kind: 'xmp' }); }
+      for (const [key, value] of Object.entries(png.text)) {
+        if (!isRawProfileKey(key)) continue;
+        const profile = decodeRawProfile(value), start = latin1(profile.subarray(0, 28));
+        unpacked.push({ location: `PNG “${key}”`, data: profile, kind: 'xmp' });
+        if (/xmp$/i.test(key)) xmpPackets.push(utf8(profile));
+        else if (start.startsWith('http://ns.adobe.com/xap/1.0/')) xmpPackets.push(utf8(profile.subarray(29)));
+        else if (/(?:iptc|8bim)$/i.test(key)) { if (profile.length < 65000) await addBlocks(wrapJpeg([photoshopSegment(profile)])); }
+        else await addExif(profile);
       }
+    } else if (format === 'image/webp') {
+      for (const packet of containerPackets(bytes)) if (packet.type === 'XMP ') xmpPackets.push(utf8(packet.data));
+    } else if (format === 'image/gif') {
+      // GIF XMP is stored as plain text in front of a 258-byte trailer.
+      for (const block of gifBlocks(bytes)) if (block.app === 'XMP DataXMP') xmpPackets.push(utf8(block.packet.subarray(14, Math.max(14, block.packet.length - 258))));
+    } else if (format === 'image/heic' || format === 'image/avif') {
+      const { exif, xmp, icc, damaged } = heifMetadata(bytes);
+      if (damaged) warn(UNREADABLE);
+      for (const block of exif) await addExif(block);
+      native = exif[0] ?? null;
+      for (const packet of xmp) xmpPackets.push(utf8(packet));
+      if (icc?.length) await addBlocks(wrapJpeg(iccSegments(icc)));
+    } else {
+      const { xmp } = await addBlocks(bytes, { xmp: { parse: false } });
+      delete raw.xmp;
+      if (xmp) xmpPackets.push(typeof xmp === 'string' ? xmp : utf8(xmp));
     }
-    const parsed = input.byteLength ? await exifr.parse(input, {
-      tiff: true,
-      xmp: true,
-      icc: true,
-      iptc: true,
-      jfif: true,
-      ihdr: true,
-      exif: true,
-      gps: true,
-      makerNote: true,
-      userComment: true,
-      translateKeys: true,
-      reviveValues: true,
-      translateValues: false,
-      sanitize: false,
-      mergeOutput: false,
-    }) : {};
-    rawMetadata = { ...rawMetadata, ...parsed };
-  } catch {
-    inspectionWarning = 'Some metadata blocks could not be read. Sanitize the image before sharing it.';
+  } catch { warn(UNREADABLE); }
+  for (const xml of xmpPackets) {
+    try { if (xml.length > TEXT_LIMIT) throw new Error('XMP exceeds the reading limit.'); mergeXmp(raw, xml); }
+    catch { warn('Some XMP metadata could not be read. Sanitize the image before sharing it.'); }
   }
-  rawMetadata.exif = { ...rawMetadata.ifd0, ...rawMetadata.exif };
-  delete rawMetadata.ifd0;
-  foldXmpNamespaces(rawMetadata);
-  delete rawMetadata.xmp?.Metadata;
-  const nativeComment = typeof rawMetadata.exif.UserComment === 'string' && rawMetadata.exif.UserComment.startsWith('UNICODE') ? readNativeUserComment(new Uint8Array(buffer)) : null;
-  if (nativeComment) rawMetadata.exif.UserComment = decodeUserComment(nativeComment.binary, nativeComment.littleEndian);
-  for (const block of [rawMetadata.exif, rawMetadata]) {
+  if (png?.unreadable.length) warn('Some PNG text is damaged or too large to read. Sanitize the image before sharing it.');
+
+  raw.exif = { ...raw.ifd0, ...raw.exif };
+  delete raw.ifd0;
+  const nativeComment = typeof raw.exif.UserComment === 'string' && raw.exif.UserComment.startsWith('UNICODE') ? readNativeUserComment(native) : null;
+  if (nativeComment) raw.exif.UserComment = decodeUserComment(nativeComment.binary, nativeComment.littleEndian);
+  for (const block of [raw.exif, raw]) {
     for (const key of ['UserComment', 'userComment']) if (block?.[key] !== undefined) block[key] = decodeUserComment(block[key]);
   }
-  if (nativeComment && rawMetadata.userComment !== undefined) rawMetadata.userComment = rawMetadata.exif.UserComment;
-  const nativeMetadata = structuredClone(rawMetadata);
+  if (nativeComment && raw.userComment !== undefined) raw.userComment = raw.exif.UserComment;
+  const nativeMetadata = structuredClone(raw);
   if (embedded) {
     const { metadata, exifChanged, xmpChanged } = embedded;
     // Another tool rewrote the visible XMP fields after MetaForge saved them, so those native values win.
     if (xmpChanged) for (const [section, fields] of Object.entries(MIRRORED_SNAPSHOT_FIELDS)) for (const field of fields) delete metadata[section]?.[field];
     for (const key of Object.keys(metadata)) {
       if (exifChanged && (key === 'exif' || key === 'gps')) continue;
-      rawMetadata[key] = { ...rawMetadata[key], ...metadata[key] };
+      raw[key] = { ...raw[key], ...metadata[key] };
     }
   }
+  const pngChunks = png?.text ?? {};
+  if (Object.keys(pngChunks).length) raw.pngChunks = pngChunks;
+  if (png?.unreadable.length) raw.pngUnreadable = png.unreadable;
 
-  // If PNG text chunks found, augment XMP/custom metadata
-  if (Object.keys(pngChunks).length > 0) {
-    rawMetadata.pngChunks = pngChunks;
-  }
-
-  // Detect AI workflow
-  const aiWorkflow = detectAiWorkflow(rawMetadata, pngChunks);
-  // AI labels and provenance: C2PA manifests, IPTC source types, prompts, generator names.
-  const aiProvenance = scanAiProvenance(new Uint8Array(buffer), rawMetadata);
-
-  // Detect Privacy risks
-  const privacyReport = analyzePrivacyRisks(rawMetadata, nativeMetadata);
-  if (inspectionWarning) privacyReport.inspectionWarning = inspectionWarning;
-  return { format, rawMetadata, aiWorkflow, aiProvenance, privacyReport };
+  const privacyReport = analyzePrivacyRisks(raw, nativeMetadata);
+  if (warning) privacyReport.inspectionWarning = warning;
+  // A keyword that only AI tools use counts even when its text cannot be read.
+  const unread = (png?.unreadable ?? []).filter(isPromptKey).map((key) => [key, '(could not be read)']);
+  return {
+    format, rawMetadata: raw, privacyReport,
+    aiWorkflow: detectAiWorkflow(raw, pngChunks),
+    // AI labels and provenance: C2PA manifests, IPTC source types, prompts, generator names.
+    aiProvenance: scanAiProvenance(bytes, unread.length ? { ...raw, pngChunks: { ...pngChunks, ...Object.fromEntries(unread) } } : raw, unpacked)
+  };
 }
 
+/** Reads an image on the page. The app uses the same steps through its workers. */
 export async function parseDeepMetadata(file: File): Promise<MetaFile> {
-  if (!file.size) throw new Error('The image is empty.');
-  if (file.size > 100 * 1024 * 1024) throw new Error('Images must be 100 MB or smaller.');
-  const buffer = await file.arrayBuffer();
-  const { format, rawMetadata, aiWorkflow, aiProvenance, privacyReport } = await scanImageMetadata(file, buffer);
-  const hexSample = generateHexSample(buffer, 4096);
-
-  // Generate thumbnail URL
-  const thumbnailUrl = URL.createObjectURL(new Blob([file], { type: format }));
-
-  // Try extracting dimensions
-  let width: number | undefined;
-  let height: number | undefined;
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const image = new Image();
-      const timer = setTimeout(() => reject(new Error('Image decoding timed out.')), 15000);
-      image.onload = () => { clearTimeout(timer); width = image.naturalWidth; height = image.naturalHeight; resolve(); };
-      image.onerror = () => {
-        clearTimeout(timer);
-        const exif = rawMetadata.exif || {};
-        if (['image/heic', 'image/tiff'].includes(format) && Object.keys(exif).length) {
-          width = Number(exif.ExifImageWidth || exif.ImageWidth) || undefined;
-          height = Number(exif.ExifImageHeight || exif.ImageHeight) || undefined;
-          resolve();
-        }
-        else reject(new Error('The image is corrupt or cannot be decoded by this browser.'));
-      };
-      image.src = thumbnailUrl;
-    });
-  } catch (error) { URL.revokeObjectURL(thumbnailUrl); throw error; }
-  const seoData = seoFromRaw(rawMetadata);
-
-  return {
-    id: crypto.randomUUID(),
-    name: file.name,
-    size: file.size,
-    type: format,
-    lastModified: file.lastModified,
-    width,
-    height,
-    originalBlob: new Blob([file], { type: format }),
-    modifiedBlob: null,
-    thumbnailUrl,
-    rawMetadata,
-    aiWorkflow,
-    aiProvenance,
-    seoData,
-    privacyReport,
-    rawHexSample: hexSample,
-    isDirty: false,
-    history: [
-      {
-        id: crypto.randomUUID(),
-        timestamp: Date.now(),
-        actor: 'System' as const,
-        action: 'Imported File',
-        diffSummary: 'Initial metadata loaded from file headers'
-      }
-    ],
-    sourceTags: {}
-  };
+  checkImageSize(file);
+  return buildMetaFile(file, await scanImageMetadata(file));
 }

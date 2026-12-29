@@ -2,16 +2,28 @@
 
 import { copyText } from '@/lib/clipboard';
 
-import React, { useState } from 'react';
+import { generateHexSample } from '@/lib/hex';
+
+import React, { useEffect, useState } from 'react';
 import { Copy, Check, Binary, Search } from 'lucide-react';
 
 interface RawHexViewerProps {
-  hexData?: string;
+  blob: Blob;
   fileName?: string;
   fileSize?: number;
 }
 
-export default function RawHexViewer({ hexData, fileName, fileSize }: RawHexViewerProps) {
+export default function RawHexViewer({ blob, fileName, fileSize }: RawHexViewerProps) {
+  const [hexData, setHexData] = useState('');
+  const [failed, setFailed] = useState(false);
+  // Read when it is shown, instead of keeping a dump of every image in memory.
+  useEffect(() => {
+    let current = true;
+    generateHexSample(blob)
+      .then((dump) => { if (current) { setHexData(dump); setFailed(false); } })
+      .catch(() => { if (current) { setHexData(''); setFailed(true); } });
+    return () => { current = false; };
+  }, [blob]);
   const [copied, setCopied] = useState(false);
   const [filter, setFilter] = useState('');
 
@@ -50,6 +62,7 @@ export default function RawHexViewer({ hexData, fileName, fileSize }: RawHexView
             <input
               type="text"
               placeholder="Search hex/ASCII..."
+              aria-label="Search hex dump"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               className="pl-8 pr-2.5 py-1 bg-neutral-950 border border-neutral-800 rounded-lg text-xs text-neutral-200 placeholder-neutral-600 focus:outline-none focus:border-neutral-600 w-36"
@@ -67,8 +80,8 @@ export default function RawHexViewer({ hexData, fileName, fileSize }: RawHexView
       </div>
 
       {/* Hex Stream Display */}
-      <div className="overflow-x-auto rounded-xl bg-black border border-neutral-800 p-3 font-mono text-[11px] leading-5 text-neutral-400 select-all max-h-96">
-        <div className="text-neutral-600 border-b border-neutral-900 pb-1 mb-1 font-semibold">
+      <div className="overflow-auto rounded-xl bg-black border border-neutral-800 p-3 font-mono text-[11px] leading-5 text-neutral-400 select-all whitespace-pre max-h-96" tabIndex={0} role="region" aria-label="Hex dump">
+        <div className="text-neutral-500 border-b border-neutral-900 pb-1 mb-1 font-semibold">
           OFFSET   00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  |ASCII DECODE|
         </div>
         {filteredLines.length > 0 ? (
@@ -80,7 +93,7 @@ export default function RawHexViewer({ hexData, fileName, fileSize }: RawHexView
             </div>
           ))
         ) : (
-          <div className="text-neutral-600 italic py-2">No matching hex patterns found.</div>
+          <div className="text-neutral-500 italic py-2">{failed ? 'The file could not be read. It may have been changed or moved on disk.' : hexData ? 'No matching hex patterns found.' : 'Reading the file…'}</div>
         )}
       </div>
 
