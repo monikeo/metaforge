@@ -87,6 +87,17 @@ export function decodeRawProfile(value: string): Uint8Array {
 }
 
 const EXIFR_OPTIONS = { tiff: true, icc: true, iptc: true, jfif: true, ihdr: true, exif: true, gps: true, makerNote: true, userComment: true, translateKeys: true, reviveValues: true, translateValues: false, sanitize: false, mergeOutput: false };
+/*
+ * exifr trusts the number of translated names in a colour profile, so a forged number would keep it busy for minutes and
+ * fill the memory. Real profiles have about 40.
+ */
+interface IccParser { chunk: { getUint32(offset: number): number }; parseMluc(offset: number): unknown }
+const iccParser: IccParser = (exifr as unknown as { segmentParsers: Map<string, { prototype: IccParser }> }).segmentParsers.get('icc')!.prototype, readTranslations = iccParser.parseMluc;
+iccParser.parseMluc = function (this: IccParser, offset: number) {
+  const count = this.chunk.getUint32(offset + 8);
+  if (count > 256 || (count > 1 && this.chunk.getUint32(offset + 12) < 12)) throw new Error('The colour profile is damaged.');
+  return readTranslations.call(this, offset);
+};
 interface ParsedBlocks { blocks: Record<string, any>; /** exifr lists its errors in the result instead of throwing them. */ failed: boolean }
 async function parseBlocks(bytes: Uint8Array, options: object = { xmp: false }): Promise<ParsedBlocks> {
   const { errors, ...blocks } = await exifr.parse(bytes.slice().buffer as ArrayBuffer, { ...EXIFR_OPTIONS, ...options }) ?? {};

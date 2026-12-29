@@ -333,6 +333,15 @@ test('Comments in Chinese and Khmer are read in the byte order of the file, so A
   const prompt = `夕阳下的城市，${'山川河流'.repeat(40)}\nNegative prompt: 模糊\nSteps: 20, Sampler: Euler a, Seed: 5`, source = jpegWith(exifSegment(tiff([], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), Buffer.from(prompt, 'utf16le')])]])));
   const scan = await reader.scanImageMetadata(source);assert.equal(scan.rawMetadata.exif.UserComment, prompt);assert.equal(scan.aiProvenance.status, 'TRACES');assert.equal(await verified(await clean(source, 'ai'), 'ai'), true);
 });
+test('A colour profile with a forged number of translations is reported, not followed', async () => {
+  const profile = (count, size = 12) => {
+    const icc = Buffer.alloc(400);icc.writeUInt32BE(400, 0);icc.write('acsp', 36);icc.writeUInt32BE(1, 128);icc.write('desc', 132);icc.writeUInt32BE(200, 136);icc.writeUInt32BE(60, 140);
+    icc.write('mluc', 200);icc.writeUInt32BE(count, 208);icc.writeUInt32BE(size, 212);icc.write('enUS', 216);icc.writeUInt32BE(4, 220);icc.writeUInt32BE(28, 224);icc.write('\0P\0' + '3', 228);
+    return jpegWith(segment(226, Buffer.concat([Buffer.from('ICC_PROFILE\0\x01\x01'), icc])));
+  };
+  const good = await reader.scanImageMetadata(profile(1));assert.equal(good.rawMetadata.icc.ProfileDescription, 'P3');assert.equal(good.privacyReport.inspectionWarning, undefined);
+  for (const [count, size] of [[100000, 0], [100000, 12], [2, 4]]) assert.match((await reader.scanImageMetadata(profile(count, size))).privacyReport.inspectionWarning ?? '', /could not be read/, `${count} entries of ${size} bytes`);
+});
 test('PNG text named like a built-in property opens and is cleaned like any other text', async () => {
   for (const key of ['constructor', '__proto__', 'hasOwnProperty', 'toString']) {
     const source = pngWith(textChunk(key, 'Made with Midjourney'), textChunk('Title', 'Kept')), scan = await reader.scanImageMetadata(source);
