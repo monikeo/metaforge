@@ -39,6 +39,9 @@ export function decodeUserComment(value: unknown, littleEndian?: boolean): unkno
   return value;
 }
 
+/** UTF-16 text without a single zero byte (Chinese, Khmer) does not show its byte order, so it has to come from the EXIF block. */
+const isUnicodeComment = (value: unknown) => typeof value === 'string' ? value.startsWith('UNICODE') : value instanceof Uint8Array && latin1(value.subarray(0, 7)) === 'UNICODE';
+
 interface PngTextContent {
   /** Text by keyword. The values of a repeated keyword are joined, so none is hidden behind the last one. */
   text: Record<string, string>;
@@ -329,7 +332,7 @@ export async function scanImageMetadata(file: Blob): Promise<MetadataScan> {
 
   raw.exif = { ...raw.ifd0, ...raw.exif };
   delete raw.ifd0;
-  const nativeComment = typeof raw.exif.UserComment === 'string' && raw.exif.UserComment.startsWith('UNICODE') ? readNativeUserComment(native) : null;
+  const nativeComment = isUnicodeComment(raw.exif.UserComment) ? readNativeUserComment(native) : null;
   if (nativeComment) raw.exif.UserComment = decodeUserComment(nativeComment.binary, nativeComment.littleEndian);
   for (const block of [raw.exif, raw]) {
     for (const key of ['UserComment', 'userComment']) if (block?.[key] !== undefined) block[key] = decodeUserComment(block[key]);

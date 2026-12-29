@@ -324,6 +324,23 @@ test('ZIP cleaning refuses damaged files one by one, and hostile archives as a w
   const many = await bytesOf(rawZip([{ name: Buffer.from('ok.png'), data: png }]));many.writeUInt16LE(65000, many.length - 12);await assert.rejects(() => cleanZipArchive(new Blob([many]), 'many.zip', OPTIONS, { limits: { entries: 100 } }), /more than 100 files/);
   await assert.rejects(() => cleanZipArchive(rawZip([{ name: Buffer.from('secret.png'), data: png, flags: 1 }]), 'locked.zip', OPTIONS), /password-protected/);
 });
+test('Comments in Chinese and Khmer are read in the byte order of the file, so AI prompts in them are found', async () => {
+  for (const comment of ['夕阳下的城市', 'ភ្នំពេញ']) for (const swapped of [false, true]) {
+    const text = Buffer.from(comment, 'utf16le'), block = tiff([[0x010f, 2, ascii('Sony')]], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), swapped ? text.swap16() : text])]]);
+    const { exif } = (await reader.scanImageMetadata(jpegWith(exifSegment(block)))).rawMetadata;
+    if (swapped) assert.notEqual(exif.UserComment, undefined); else assert.equal(exif.UserComment, comment, 'follows the little-endian file');
+  }
+  const prompt = `夕阳下的城市，${'山川河流'.repeat(40)}\nNegative prompt: 模糊\nSteps: 20, Sampler: Euler a, Seed: 5`, source = jpegWith(exifSegment(tiff([], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), Buffer.from(prompt, 'utf16le')])]])));
+  const scan = await reader.scanImageMetadata(source);assert.equal(scan.rawMetadata.exif.UserComment, prompt);assert.equal(scan.aiProvenance.status, 'TRACES');assert.equal(await verified(await clean(source, 'ai'), 'ai'), true);
+});
+test('PNG text named like a built-in property opens and is cleaned like any other text', async () => {
+  for (const key of ['constructor', '__proto__', 'hasOwnProperty', 'toString']) {
+    const source = pngWith(textChunk(key, 'Made with Midjourney'), textChunk('Title', 'Kept')), scan = await reader.scanImageMetadata(source);
+    assert.equal(scan.aiProvenance.status, 'TRACES', key);const result = await clean(source, 'ai');assert.equal(await verified(result, 'ai'), true);
+    const text = await reader.parsePngTextChunks(result);assert.equal(Object.hasOwn(text, key), false, key);assert.equal(text.Title, 'Kept');
+  }
+  assert.equal((await reader.scanImageMetadata(jpegWith(xmpSegment('<Iptc4xmpExt:DigitalSourceType>constructor</Iptc4xmpExt:DigitalSourceType>')))).aiProvenance.status, 'CLEAN', 'an unknown source type is not an AI label');
+});
 test('Importing a ZIP stops at the free space in the queue', async () => {
   const zip = rawZip(Array.from({ length: 6 }, (_, index) => ({ name: Buffer.from(`${index}.png`), data: Buffer.concat([png, Buffer.alloc(1048576)]) })));
   const { files, skipped } = await extractZipImages(zip, 'a.zip', { maxFiles: 500, maxBytes: 2.5 * 1048576 });assert.equal(files.length, 2);assert.equal(skipped, 4);
