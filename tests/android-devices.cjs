@@ -11,7 +11,8 @@ const segment = (marker, data) => Buffer.concat([Buffer.from([255, marker, (data
 
 (async () => {
   assert.ok(names.length, 'no device matches DEVICE');
-  const browser = await chromium.launch({ ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
+  // Smooth scrolling depends on the computer, so it is always on here, as on a phone.
+  const browser = await chromium.launch({ args: ['--enable-smooth-scrolling'], ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}) });
   try {
     for (const name of names) {
       const context = await browser.newContext({ ...devices[name], acceptDownloads: true }), page = await context.newPage(), problems = [];
@@ -45,7 +46,7 @@ const segment = (marker, data) => Buffer.concat([Buffer.from([255, marker, (data
         // Swiping the photo moves through the queue.
         const photo = page.locator('img[alt="one.jpg"]').first();
         // On short screens, such as a folded phone's cover, the photo starts below the fold.
-        await photo.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+        await photo.evaluate((node) => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
         const box = await photo.locator('xpath=ancestor::div[contains(@class,"overflow-hidden")][1]').boundingBox();
         const cdp = await context.newCDPSession(page), y = box.y + box.height / 2;
         const touch = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });

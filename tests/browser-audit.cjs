@@ -77,7 +77,7 @@ const base=process.env.BASE_URL || 'http://127.0.0.1:3100';
  await dialog.getByRole('button',{name:'Save Configuration',exact:true}).click();
  await page.getByRole('button',{name:'AI BYOK Settings',exact:true}).click();assert.equal(await dialog.getByRole('textbox',{name:'Gemini API key',exact:true}).inputValue(),'test-key');await page.keyboard.press('Escape');log('AI settings reopening retains saved state');
  await page.getByRole('button',{name:'Toggle AI assistant',exact:true}).click();
- while(await page.getByRole('button',{name:'Dismiss notification',exact:true}).count())await page.getByRole('button',{name:'Dismiss notification',exact:true}).last().click();
+ while(await page.getByRole('button',{name:'Dismiss notification',exact:true}).count())await page.getByRole('button',{name:'Dismiss notification',exact:true}).last().click({timeout:1000}).catch(()=>{/* It closed by itself. */});
  const widths=[320,375,390,640,768,820,1024,1194,1280,1440,1920];
  for(const width of widths){
   await page.setViewportSize({width,height:width<768?844:1000});
