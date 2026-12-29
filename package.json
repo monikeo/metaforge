@@ -22,7 +22,8 @@
     "test:desktop": "node tests/desktop-app.cjs",
     "test:installer": "node tests/desktop-installer.cjs",
     "desktop:dev": "node scripts/desktop.cjs dev",
-    "desktop:build": "node scripts/desktop.cjs build"
+    "desktop:build": "node scripts/desktop.cjs build",
+    "desktop:release": "node scripts/release.cjs"
   },
   "dependencies": {
     "@google/genai": "^2.25.0",
