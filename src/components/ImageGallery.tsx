@@ -2,6 +2,7 @@
 
 import React, { memo, useCallback, useState } from 'react';
 import { useMetaForge } from '@/lib/store';
+import { THIS_WINDOW } from '@/lib/desktop';
 import { formatBytes } from '@/lib/format';
 import type { MetaFile } from '@/lib/types';
 import { 
@@ -353,7 +354,7 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
       {confirmClear && (
         <ConfirmDialog
           title={`Clear ${files.length} image${files.length === 1 ? '' : 's'}?`}
-          description={`${modifiedCount} of them ${modifiedCount === 1 ? 'has' : 'have'} edits that exist only in this browser tab. Your original files on disk are not affected, but those edits cannot be recovered after clearing.`}
+          description={`${modifiedCount} of them ${modifiedCount === 1 ? 'has' : 'have'} edits that exist only in ${THIS_WINDOW}. Your original files on disk are not affected, but those edits cannot be recovered after clearing.`}
           confirmLabel="Clear queue"
           onCancel={() => setConfirmClear(false)}
           onConfirm={() => { setConfirmClear(false); clearFiles(); }}
@@ -373,7 +374,7 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
       {pendingRemoval && (
         <ConfirmDialog
           title="Remove this image?"
-          description={`“${pendingRemoval.name}” has edits that exist only in this browser tab. Removing it discards them. Your original file on disk is not affected.`}
+          description={`“${pendingRemoval.name}” has edits that exist only in ${THIS_WINDOW}. Removing it discards them. Your original file on disk is not affected.`}
           confirmLabel="Remove image"
           onCancel={() => setConfirmRemoveId(null)}
           onConfirm={() => { removeFile(pendingRemoval.id); setConfirmRemoveId(null); }}

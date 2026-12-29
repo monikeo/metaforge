@@ -13,6 +13,8 @@ import {
   Eraser
 } from 'lucide-react';
 
+const isDesktop = process.env.NEXT_PUBLIC_DESKTOP === '1';
+
 const STATUS_STYLES: Record<BatchJob['status'], { badge: string; bar: string; icon: string }> = {
   RUNNING: { badge: 'bg-purple-500/20 text-purple-300 border border-purple-500/30', bar: 'bg-purple-500', icon: 'bg-purple-500/10 border-purple-500/20 text-purple-400 animate-pulse' },
   QUEUED: { badge: 'bg-neutral-800 text-neutral-400', bar: 'bg-neutral-600', icon: 'bg-neutral-800 border-neutral-700 text-neutral-400' },
@@ -36,7 +38,7 @@ export default function BatchJobsView() {
             Background Batch Processing Queue
           </h1>
           <p className="text-xs text-neutral-400 mt-1">
-            Asynchronous task queue monitor. Live progress and per-file results for this browser session. Running jobs can be cancelled between images.
+            Asynchronous task queue monitor. Live progress and per-file results for {isDesktop ? 'as long as this window is open' : 'this browser session'}. Running jobs can be cancelled between images.
           </p>
         </div>
 

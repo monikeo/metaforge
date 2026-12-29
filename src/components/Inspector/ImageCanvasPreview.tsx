@@ -3,6 +3,7 @@
 import React, { useState, useRef } from 'react';
 import { MetaFile } from '@/lib/types';
 import { useMetaForge } from '@/lib/store';
+import { THIS_PLACE } from '@/lib/desktop';
 import { formatBytes } from '@/lib/format';
 import { 
   ZoomIn, 
@@ -314,7 +315,7 @@ export default function ImageCanvasPreview({ file }: ImageCanvasPreviewProps) {
           <span>{file.width && file.height ? `${file.width}×${file.height} px` : 'N/A'}</span>
           <span className="hidden xs:inline" aria-hidden="true">•</span>
           <span className="hidden xs:inline">{formatBytes(file.size)}</span>
-          {file.noPreview && <span className="sr-only">No preview in this browser</span>}
+          {file.noPreview && <span className="sr-only">No preview in {THIS_PLACE}</span>}
         </div>
 
         {/* Zoom controls float over the image. Double clicks here must not toggle zoom on the canvas behind them. */}

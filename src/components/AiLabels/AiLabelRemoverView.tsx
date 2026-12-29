@@ -7,6 +7,7 @@ import Dropzone from '@/components/Dropzone';
 import Thumbnail from '@/components/Thumbnail';
 import VirtualList from '@/components/VirtualList';
 import ZipCleanerPanel from '@/components/AiLabels/ZipCleanerPanel';
+import { THIS_PLACE } from '@/lib/desktop';
 import {
   ScanEye,
   Eraser,
@@ -19,6 +20,8 @@ import {
   Images,
   Layers
 } from 'lucide-react';
+
+const isDesktop = process.env.NEXT_PUBLIC_DESKTOP === '1';
 
 export const AI_KIND_LABELS: Record<AiSignalKind, string> = {
   C2PA: 'Content Credentials',
@@ -124,7 +127,7 @@ export default function AiLabelRemoverView() {
           </p>
         </>
       )}
-      <p className="text-[11px] text-neutral-500 leading-snug">The level applies to the image list and to ZIP archives, and is remembered in this browser.</p>
+      <p className="text-[11px] text-neutral-500 leading-snug">The level applies to the image list and to {isDesktop ? 'files cleaned on this PC, also from the right-click menu of Explorer' : 'ZIP archives'}, and is remembered in {THIS_PLACE}.</p>
       <div className="pt-3 border-t border-neutral-800 flex flex-col gap-2 text-[11px] leading-snug">
         <span className="font-semibold text-neutral-300">What platforms read</span>
         <p className="text-neutral-400"><span className="text-neutral-200">Content Credentials (C2PA):</span> Instagram, Facebook, Threads, TikTok, LinkedIn and Google.</p>

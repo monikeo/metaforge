@@ -7,23 +7,27 @@ import { useMetaForge } from '@/lib/store';
 import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS } from '@/lib/ai-models';
 import { Key, ShieldCheck, Sparkles, X, ExternalLink, Eye, EyeOff } from 'lucide-react';
 
+const isDesktop = process.env.NEXT_PUBLIC_DESKTOP === '1';
+
 export default function AISettingsModal() {
   const { isAiSettingsOpen, setIsAiSettingsOpen, geminiApiKey, setApiKey, selectedModel, setSelectedModel, aiEnabled, setAiEnabled } =
     useMetaForge('isAiSettingsOpen', 'setIsAiSettingsOpen', 'geminiApiKey', 'setApiKey', 'selectedModel', 'setSelectedModel', 'aiEnabled', 'setAiEnabled');
 
   const [previousOpen, setPreviousOpen] = useState(false);
-  const [inputKey, setInputKey] = useState(geminiApiKey);
+  // The desktop app keeps the key in Windows and never shows it again, so the field starts empty there.
+  const visibleKey = isDesktop ? '' : geminiApiKey;
+  const [inputKey, setInputKey] = useState(visibleKey);
   const [showKey, setShowKey] = useState(false);
   const [model, setModel] = useState(selectedModel || DEFAULT_GEMINI_MODEL);
 
   if (previousOpen !== isAiSettingsOpen) {
     setPreviousOpen(isAiSettingsOpen);
-    if (isAiSettingsOpen) { setInputKey(geminiApiKey); setModel(selectedModel); setShowKey(false); }
+    if (isAiSettingsOpen) { setInputKey(visibleKey); setModel(selectedModel); setShowKey(false); }
   }
   if (!isAiSettingsOpen) return null;
 
   const handleSave = () => {
-    setApiKey(inputKey.trim());
+    if (!isDesktop || inputKey.trim()) setApiKey(inputKey.trim());
     setSelectedModel(model);
     if (inputKey.trim() && !aiEnabled) {
       setAiEnabled(true);
@@ -65,9 +69,9 @@ export default function AISettingsModal() {
           <div className="flex items-start gap-3 p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/20 text-emerald-300 text-xs leading-relaxed">
             <ShieldCheck className="w-5 h-5 shrink-0 text-emerald-400 mt-0.5" />
             <div>
-              <span className="font-semibold text-emerald-200">100% Client-Side Direct Execution:</span>
+              <span className="font-semibold text-emerald-200">{isDesktop ? 'Sent directly to Google:' : '100% Client-Side Direct Execution:'}</span>
               <p className="mt-0.5 text-emerald-300/80">
-                Your key and images are communicated directly between your browser and Google&apos;s Gemini endpoint. No proxy, no database, no middleware logging.
+                Your key and images are communicated directly between {isDesktop ? 'this app' : 'your browser'} and Google&apos;s Gemini endpoint. No proxy, no database, no middleware logging.
               </p>
             </div>
           </div>
@@ -92,7 +96,7 @@ export default function AISettingsModal() {
             <div className="relative">
               <input
                 type={showKey ? 'text' : 'password'}
-                placeholder="AIzaSy..."
+                placeholder={isDesktop && geminiApiKey ? 'A key is saved. Enter a new one to replace it.' : 'AIzaSy...'}
                 aria-label="Gemini API key"
                 autoComplete="off"
                 spellCheck={false}
@@ -111,7 +115,7 @@ export default function AISettingsModal() {
               </button>
             </div>
             <p className="text-[11px] text-neutral-400">
-              Saved in this browser’s local storage, which is not encrypted. Clear the key on shared devices.
+              {isDesktop ? 'Saved in Windows Credential Manager, encrypted for your Windows account.' : 'Saved in this browser’s local storage, which is not encrypted. Clear the key on shared devices.'}
             </p>
           </div>
 
