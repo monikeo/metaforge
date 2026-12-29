@@ -749,8 +749,19 @@ fn list_files(sources: &[PathBuf], skip: &Path, context: &Context) -> Result<Vec
     Ok(items)
 }
 
-/// Cleans files and folders on disk into a new folder with the same structure. The target must not exist yet. When the job
-/// stops early, the new folder is deleted again.
+/// Gives the finished folder its name. Virus scanners can still have some of the new files open, so this is tried for a
+/// while. Returns the path that the folder has in the end.
+fn name_folder(unfinished: PathBuf, target: &Path) -> PathBuf {
+    for _ in 0..100 {
+        if fs::rename(&unfinished, target).is_ok() {
+            return target.into();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    unfinished
+}
+/// Cleans files and folders on disk into a new folder with the same structure. The target must not exist yet. Until the last
+/// file is written, the new folder is named "… (unfinished)", and it is deleted when the job stops early.
 pub fn clean_files(sources: &[PathBuf], target: &Path, job: &Job) -> Result<Report, Stop> {
     let context = Context::new(job);
     if target.exists() {
@@ -760,12 +771,16 @@ pub fn clean_files(sources: &[PathBuf], target: &Path, job: &Job) -> Result<Repo
     if items.is_empty() {
         return Err(Stop::Failed("There are no files to clean.".into()));
     }
-    fs::create_dir_all(target).map_err(|error| Stop::Failed(file_error("created", target, &error)))?;
-    let report = clean_items(sources, &items, target, &context);
-    if report.is_err() {
-        let _ = fs::remove_dir_all(target);
+    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let unfinished = free_path(&target.with_file_name(format!("{} (unfinished)", name(target))));
+    fs::create_dir_all(&unfinished).map_err(|error| Stop::Failed(file_error("created", target, &error)))?;
+    match clean_items(sources, &items, &unfinished, &context) {
+        Ok(report) => Ok(Report { output: name(&name_folder(unfinished, target)), ..report }),
+        Err(stop) => {
+            let _ = fs::remove_dir_all(&unfinished);
+            Err(stop)
+        }
     }
-    report
 }
 fn clean_items(sources: &[PathBuf], items: &[Item], target: &Path, context: &Context) -> Result<Report, Stop> {
     let job = context.job;
@@ -810,12 +825,14 @@ fn clean_items(sources: &[PathBuf], items: &[Item], target: &Path, context: &Con
         };
         if let Some((content, wanted)) = output.write.take() {
             let (name, path) = reserve(&wanted, item)?;
-            let pending = Pending::new(&path);
             let written = match content {
-                Content::New(bytes, _) => fs::write(&pending.temporary, bytes),
-                Content::Same => fs::copy(&item.source, &pending.temporary).map(|_| ()),
+                Content::New(bytes, _) => fs::write(&path, bytes),
+                Content::Same => fs::copy(&item.source, &path).map(|_| ()),
             };
-            written.and_then(|()| pending.finish()).map_err(|error| if error.kind() == std::io::ErrorKind::StorageFull { Problem::Everything(Stop::Failed("The disk is full.".into())) } else { file_error("written", &path, &error).into() })?;
+            written.map_err(|error| {
+                let _ = fs::remove_file(&path);
+                if error.kind() == std::io::ErrorKind::StorageFull { Problem::Everything(Stop::Failed("The disk is full.".into())) } else { file_error("written", &path, &error).into() }
+            })?;
             output.result.output = Some(name);
         }
         Ok(output)
@@ -869,5 +886,5 @@ fn clean_items(sources: &[PathBuf], items: &[Item], target: &Path, context: &Con
     };
     let files: Vec<FileResult> = files.into_iter().flat_map(|(_, results)| results).collect();
     let bytes_after = files.iter().filter(|file| file.output.as_ref().is_some_and(|output| !output.contains(".zip/"))).filter_map(|file| file.after).sum();
-    Ok(Report { source, output: target.file_name().unwrap_or_default().to_string_lossy().into_owned(), level: job.options.level, files, comment: None, bytes_before: items.iter().map(|item| item.size).sum(), bytes_after })
+    Ok(Report { source, output: String::new(), level: job.options.level, files, comment: None, bytes_before: items.iter().map(|item| item.size).sum(), bytes_after })
 }
