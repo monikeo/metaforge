@@ -38,26 +38,29 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
  const css=selector=>visible(By.css(selector));
  const button=text=>visible(By.xpath(`//button[normalize-space(.)=${JSON.stringify(text)}]`));
  const heading=text=>visible(By.xpath(`//*[self::h1 or self::h2 or self::h3][normalize-space(.)=${JSON.stringify(text)}]`));
+ // Set by the preflight on the iPad, like the way to tap.
+ let typeText=(element,text)=>element.sendKeys(text),tapFirst=false;
  const fill=async(selector,value)=>{
   const element=await css(selector);
   // With one command per key, Safari can delete the whole word it suggests an ending for. Any text area is affected, on a blank page too.
   await driver.executeScript('arguments[0].setAttribute("writingsuggestions","false")',element);
+  if(tapFirst){await tap(element);await driver.sleep(700)}
   // No modifier keys: a Command key that SafariDriver fails to release would turn every following letter into a shortcut.
   if(await element.getProperty('value')){
    await driver.executeScript('arguments[0].focus();arguments[0].select()',element);
-   await element.sendKeys(Key.BACK_SPACE);
+   await typeText(element,Key.BACK_SPACE);
   }
   await driver.wait(async()=>await(await css(selector)).getProperty('value')==='',5000,`Native Safari did not clear ${selector}.`);
   let entered='';
   for(const character of value){
    const before=entered,arrived=()=>driver.wait(async()=>await(await css(selector)).getProperty('value')===entered,5000,`Native Safari did not finish entering character ${entered.length} in ${selector}.`);
-   entered+=character;await driver.executeScript('window.__qaKeydowns=0');await(await css(selector)).sendKeys(character);
+   entered+=character;await driver.executeScript('window.__qaKeydowns=0');await typeText(await css(selector),character);
    // SafariDriver sometimes drops a key. It is sent again only if the page never received it, so a letter that the app loses still fails.
    await arrived().catch(async error=>{
     const [keys,value]=[await driver.executeScript('return window.__qaKeydowns'),await(await css(selector)).getProperty('value')];
     if(keys||value!==before){console.error('Typing state',{keys,value,expected:entered});throw error}
     console.warn(`SafariDriver dropped character ${entered.length} in ${selector}; sending it again.`);
-    await(await css(selector)).sendKeys(character);await arrived();
+    await typeText(await css(selector),character);await arrived();
    });
    await driver.executeAsyncScript(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
   }
@@ -121,8 +124,31 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
    await clicked().catch(async()=>{touchPointer=false;await tap(await css('#native-input-probe'));await clicked()});
    console.log(`PASS native iPadOS: independent touch input preflight (${touchPointer?'touch pointer':'element click'})`);
   }
+  // Compares ways to type, each on its own blank page, and goes on with the first that works. Reports only.
+  if(isIPad){
+   const insert=(element,text)=>driver.executeScript('arguments[0].focus();document.execCommand(arguments[1]?"insertText":"delete",false,arguments[1])',element,text===Key.BACK_SPACE?'':text);
+   const plain='autocapitalize="off" autocorrect="off" spellcheck="false" writingsuggestions="false"';let chosen=false;
+   for(const [name,tag,attributes,before,type] of [
+    ['keys to the element','input','',null,(element,text)=>element.sendKeys(text)],
+    ['tap, keys to the element','input','',tap,(element,text)=>element.sendKeys(text)],
+    ['focus, keys to the element','input','',element=>driver.executeScript('arguments[0].focus()',element),(element,text)=>element.sendKeys(text)],
+    ['keys, no corrections','input',plain,null,(element,text)=>element.sendKeys(text)],
+    ['tap, keys, no corrections','input',plain,tap,(element,text)=>element.sendKeys(text)],
+    ['tap, keys, text area','textarea',plain,tap,(element,text)=>element.sendKeys(text)],
+    ['tap, key actions','input',plain,tap,async(element,text)=>{await driver.actions().sendKeys(text).perform();await driver.actions().clear()}],
+    ['inserted by a script','input',plain,null,insert]])try{
+     await driver.get('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Type</title><'+tag+' id="field" '+attributes+' style="font-size:20px"></'+tag+'><script>window.__log=[];const field=document.getElementById("field");for(const type of ["focus","blur","keydown","keypress","beforeinput","input","keyup","compositionstart","compositionend"])field.addEventListener(type,event=>window.__log.push(type+(event.key||event.data?":"+(event.key||event.data):"")))</script>'));
+     const element=await css('#field');if(before){await before(element);await driver.sleep(700)}
+     const values=[];for(const character of 'Sa'){await type(element,character);await driver.sleep(400);values.push(await element.getProperty('value'))}
+     await driver.sleep(1000);const value=await element.getProperty('value');
+     console.log('TYPE '+(value==='Sa'?'works':'FAILS')+' ['+name+'] '+JSON.stringify([...values,value])+' active '+await driver.executeScript('return document.activeElement?.id||document.activeElement?.tagName')+' | '+(await driver.executeScript('return window.__log')).join(' '));
+     if(value==='Sa'&&!chosen){chosen=true;tapFirst=before===tap;typeText=before&&before!==tap?async(element,text)=>{await before(element);await type(element,text)}:type;console.log('TYPE goes on with ['+name+']')}
+    }catch(error){console.log('TYPE error ['+name+'] '+error.message.split('\n')[0])}
+   await driver.get('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Keys</title><body></body>'));
+  }
   await driver.executeScript('const field=document.createElement("input");field.id="native-key-probe";document.body.append(field);window.__qaKeys=[];field.addEventListener("keydown",event=>window.__qaKeys.push(event.key+(event.metaKey?" with Command":"")))');
-  await(await css('#native-key-probe')).sendKeys('Sa');
+  if(tapFirst){await tap(await css('#native-key-probe'));await driver.sleep(700)}
+  for(const character of 'Sa')await typeText(await css('#native-key-probe'),character);
   await driver.wait(async()=>await(await css('#native-key-probe')).getProperty('value')==='Sa',5000,'Native Safari input blocked: SafariDriver did not type into a blank page independent of the app.')
    .catch(async error=>{console.error('Keys received',await driver.executeScript('return window.__qaKeys'));throw error});
   console.log('PASS Safari: independent keyboard input preflight');
