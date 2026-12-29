@@ -29,10 +29,18 @@ export function decodeUserComment(value: unknown, littleEndian?: boolean): unkno
   const body = bytes.slice(8);
   if (prefix === 'UNICODE\0') {
     if (body.length % 2) body.push(0);
-    let evenZeros = 0, oddZeros = 0;
-    body.forEach((byte, index) => { if (!byte) { if (index % 2) oddZeros++; else evenZeros++; } });
-    // ASCII-range text reveals its byte order; otherwise follow the TIFF header, as the EXIF spec intends.
-    const encoding = evenZeros === oddZeros ? (littleEndian ? 'utf-16le' : 'utf-16be') : evenZeros > oddZeros ? 'utf-16be' : 'utf-16le';
+    const view = new DataView(new Uint8Array(body).buffer);
+    const latin = (little: boolean) => {
+      const found: number[] = [];
+      for (let at = 0; at < body.length; at += 2) { const unit = view.getUint16(at, little); if (unit && unit < 256) found.push(unit); }
+      return found;
+    };
+    // The text follows the byte order of the TIFF header, as the EXIF spec intends, unless Latin text shows that it was written
+    // the other way round. Common characters such as 一 (U+4E00), 最 (U+6700) and the wide space (U+3000) look like a single
+    // letter or zero when their bytes are swapped, so only spaces, punctuation, other digits, or a majority count.
+    const stored = !!littleEndian, other = latin(!stored);
+    const swapped = other.length > latin(stored).length && (other.some((unit) => unit < 0x4e && unit !== 0x30) || other.length * 4 > body.length);
+    const encoding = stored !== swapped ? 'utf-16le' : 'utf-16be';
     try { return new TextDecoder(encoding).decode(new Uint8Array(body)).replace(/\0+$/, ''); } catch { return value; }
   }
   if (prefix.startsWith('ASCII') || prefix === '\0'.repeat(8)) return new TextDecoder().decode(new Uint8Array(body)).replace(/\0+$/, '');

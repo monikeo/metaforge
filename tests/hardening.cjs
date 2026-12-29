@@ -325,11 +325,14 @@ test('ZIP cleaning refuses damaged files one by one, and hostile archives as a w
   await assert.rejects(() => cleanZipArchive(rawZip([{ name: Buffer.from('secret.png'), data: png, flags: 1 }]), 'locked.zip', OPTIONS), /password-protected/);
 });
 test('Comments in Chinese and Khmer are read in the byte order of the file, so AI prompts in them are found', async () => {
-  for (const comment of ['夕阳下的城市', 'ភ្នំពេញ']) for (const swapped of [false, true]) {
+  // In UTF-16, one byte of 开, 一 and 最 is zero, as in Latin letters of the other byte order.
+  for (const comment of ['夕阳下的城市', 'ភ្នំពេញ', '开始画一只最大的猫', '一只猫']) for (const swapped of [false, true]) {
     const text = Buffer.from(comment, 'utf16le'), block = tiff([[0x010f, 2, ascii('Sony')]], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), swapped ? text.swap16() : text])]]);
     const { exif } = (await reader.scanImageMetadata(jpegWith(exifSegment(block)))).rawMetadata;
     if (swapped) assert.notEqual(exif.UserComment, undefined); else assert.equal(exif.UserComment, comment, 'follows the little-endian file');
   }
+  const swappedPrompt = Buffer.from('一只猫, 1girl, Steps: 20', 'utf16le').swap16(), mixed = await reader.scanImageMetadata(jpegWith(exifSegment(tiff([], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), swappedPrompt])]]))));
+  assert.equal(mixed.rawMetadata.exif.UserComment, '一只猫, 1girl, Steps: 20', 'Latin text shows that the other byte order was used');
   const prompt = `夕阳下的城市，${'山川河流'.repeat(40)}\nNegative prompt: 模糊\nSteps: 20, Sampler: Euler a, Seed: 5`, source = jpegWith(exifSegment(tiff([], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), Buffer.from(prompt, 'utf16le')])]])));
   const scan = await reader.scanImageMetadata(source);assert.equal(scan.rawMetadata.exif.UserComment, prompt);assert.equal(scan.aiProvenance.status, 'TRACES');assert.equal(await verified(await clean(source, 'ai'), 'ai'), true);
 });
