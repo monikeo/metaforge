@@ -47,6 +47,14 @@ const pngWithText = Buffer.concat([png.subarray(0, afterHeader), chunk('tEXt', B
       assert.equal(hint, apple ? '⌘K' : 'Ctrl K');
     });
 
+    await check('settings are still there after a reload', async () => {
+      const chosen = (value) => page.locator(`input[name="ai-clean-level"][value="${value}"]`).first();
+      await page.goto(`${base}/?view=ai-labels`); await chosen('private').check();
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector('input[name="ai-clean-level"][value="private"]')?.checked);
+      await chosen('ai').check(); await page.goto(base);
+    });
+
     await add([
       { name: 'one.png', mimeType: 'image/png', buffer: pngWithText },
       { name: 'two.jpg', mimeType: 'image/jpeg', buffer: fixture('image.jpg') },
