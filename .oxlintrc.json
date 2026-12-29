@@ -161,7 +161,9 @@
     },
     {
       "files": [
-        "tests/**/*.cjs"
+        "tests/**/*.cjs",
+        "scripts/**/*.cjs",
+        "engine/**/*.cjs"
       ],
       "rules": {
         "typescript/no-require-imports": "off"
