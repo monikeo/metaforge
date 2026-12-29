@@ -320,6 +320,8 @@ const persistedStorage: PersistStorage<Partial<MetaForgeState>> = {
   removeItem: (name) => { try { localStorage.removeItem(name); } catch { /* Storage may be disabled. */ } }
 };
 let operationQueue: Promise<unknown> = Promise.resolve();
+/** The latest edit of an image that is not finished yet. A download waits for it. */
+const pendingEdits = new Map<string, Promise<unknown>>();
 let importGeneration = 0;
 let activeBatch: { controller: AbortController; type: BatchJob['type'] } | null = null;
 let cancelRequested = false;
@@ -377,13 +379,18 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     const parsed = await buildMetaFile(new File([blob], safeFilename(file.name, blob.type), { type: blob.type, lastModified: file.lastModified }), scan);
     return { ...file, ...parsed, id: file.id, originalBlob: source ?? file.originalBlob, inMemory: true, modifiedBlob: blob, history: file.history };
   };
-  const mutate = (id: string, action: string, transform: (file: MetaFile) => Promise<MetaFile>) => run(action, async () => {
-    const file = get().files.find((f) => f.id === id);
-    if (!file) throw new Error('This image is no longer in the queue.');
-    if (!commit(file, await transform(file), action)) throw new Error('The image was removed before the operation finished.');
-    get().addToast({ type: 'success', title: action });
-    return true;
-  });
+  const mutate = (id: string, action: string, transform: (file: MetaFile) => Promise<MetaFile>) => {
+    const result = run('Saving changes…', async () => {
+      const file = get().files.find((f) => f.id === id);
+      if (!file) throw new Error('This image is no longer in the queue.');
+      if (!commit(file, await transform(file), action)) throw new Error('The image was removed before the operation finished.');
+      get().addToast({ type: 'success', title: action });
+      return true;
+    });
+    pendingEdits.set(id, result);
+    void result.finally(() => { if (pendingEdits.get(id) === result) pendingEdits.delete(id); });
+    return result;
+  };
   const batch = (
     name: string, type: BatchJob['type'], ids: string[],
     transform: (file: MetaFile, index: number, signal: AbortSignal) => Promise<MetaFile>,
@@ -779,6 +786,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
       commit(file, { ...file, name: safeFilename(name, file.type) }, 'File Renamed');
     },
     exportSingle: async (id) => {
+      await pendingEdits.get(id);
       const file = get().files.find((f) => f.id === id);
       if (!file) return;
       try { if (!await isReadable(blobOf(file))) throw new Error(SOURCE_CHANGED); saveAs(blobOf(file), safeFilename(file.name, file.type)); }

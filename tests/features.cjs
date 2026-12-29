@@ -94,6 +94,21 @@ check('renaming, history and Restore give back the original file', async ({ page
   const renamed = (await download()).name; assert.match(renamed, /^new.*v1\.2.*\.jpg$/); assert.doesNotMatch(renamed, /[:/\\]/);
 });
 
+check('a download right after an edit holds that edit, and nothing is called saved before it is', async ({ page, add, save, toast }) => {
+  await add([image('title.jpg')]);
+  await page.getByRole('textbox', { name: 'SEO title', exact: true }).fill('Harbour at dawn');
+  const file = await save(() => page.evaluate(() => {
+    window.savedTooEarly = false;
+    new MutationObserver(() => { if (document.querySelector('header').innerText.includes('SEO Saved to Image')) window.savedTooEarly = true; }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    const visible = (button) => button.getClientRects().length > 0;
+    [...document.querySelectorAll('button')].find((button) => visible(button) && button.textContent.includes('Save SEO to Image')).click();
+    [...document.querySelectorAll('button[aria-label="Download image"]')].find(visible).click();
+  }));
+  await toast('SEO Saved to Image');
+  assert.ok(file.bytes.includes('Harbour at dawn'), 'the title is in the downloaded file');
+  assert.equal(await page.evaluate(() => window.savedTooEarly), false, 'the progress text in the header does not claim success');
+});
+
 check('the three privacy buttons remove what they promise', async ({ page, sample, save, toast }) => {
   await sample(); await page.getByRole('button', { name: 'Privacy Shield' }).click();
   const read = async () => { const file = await save(() => page.getByRole('button', { name: 'Download image', exact: true }).click()); return { ...file, tags: await exifr.parse(file.bytes, { gps: true, xmp: true, iptc: true, tiff: true, exif: true }).catch(() => null) }; };
