@@ -123,6 +123,21 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
   await driver.wait(async()=>await(await css('#native-key-probe')).getProperty('value')==='Sa',5000,'Native Safari input blocked: SafariDriver did not type into a blank page independent of the app.')
    .catch(async error=>{console.error('Keys received',await driver.executeScript('return window.__qaKeys'));throw error});
   console.log('PASS Safari: independent keyboard input preflight');
+  // Compares fields to find out which of them loses a word that Safari suggests an ending for. Reports only.
+  for(const [name,tag,rewrite,attributes,whole] of [
+   ['text area','textarea',false,'',false],['text area, default value rewritten','textarea',true,'',false],
+   ['text area, rewritten, no suggestions','textarea',true,'writingsuggestions="false"',false],['text area, no suggestions','textarea',false,'writingsuggestions="false"',false],
+   ['text area, sent at once','textarea',false,'',true],['text area, rewritten, sent at once','textarea',true,'',true],
+   ['input','input',false,'',false],['input, default value rewritten','input',true,'',false]])for(let round=1;round<3;round++)try{
+   const text='Safari independent';
+   await driver.get('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><title>Typing</title><'+tag+' id="field" '+attributes+'></'+tag+'><script>const field=document.getElementById("field");window.__log=[];for(const type of ["beforeinput","input","compositionstart","compositionupdate","compositionend"])field.addEventListener(type,event=>window.__log.push([type,event.inputType,event.data,field.value].join("|")));'+(rewrite?'field.addEventListener("input",()=>{const value=field.value;if(field.defaultValue!==value)field.defaultValue=value});':'')+'</script>'));
+   const field=await css('#field');
+   if(whole)await field.sendKeys(text);else for(const character of text){await field.sendKeys(character);await driver.sleep(100)}
+   await driver.sleep(300);
+   const value=await field.getProperty('value');
+   console.log('TYPING '+(value===text?'kept':'LOST')+' ['+name+'] '+JSON.stringify(value));
+   if(value!==text||round===1)console.log('   '+(await driver.executeScript('return window.__log')).slice(-14).join('\n   '));
+  }catch(error){console.log('TYPING error ['+name+'] '+error.message)}
   await driver.get(base);await observePage();
   for(const view of [['dashboard','Dashboard','Home'],['compare','Metadata Compare','Compare'],['presets','Presets Manager','Presets'],['jobs','Batch Processing','More'],['studio','Studio Workstation','Studio']])await nav(...view);
   await nav('dashboard','Dashboard','Home');await nav('presets','Presets Manager','Presets');
