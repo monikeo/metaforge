@@ -324,6 +324,51 @@ test('ZIP cleaning refuses damaged files one by one, and hostile archives as a w
   const many = await bytesOf(rawZip([{ name: Buffer.from('ok.png'), data: png }]));many.writeUInt16LE(65000, many.length - 12);await assert.rejects(() => cleanZipArchive(new Blob([many]), 'many.zip', OPTIONS, { limits: { entries: 100 } }), /more than 100 files/);
   await assert.rejects(() => cleanZipArchive(rawZip([{ name: Buffer.from('secret.png'), data: png, flags: 1 }]), 'locked.zip', OPTIONS), /password-protected/);
 });
+test('Comments in Chinese and Khmer are read in the byte order of the file, so AI prompts in them are found', async () => {
+  // In UTF-16, one byte of 开, 一 and 最 is zero, as in Latin letters of the other byte order.
+  for (const comment of ['夕阳下的城市', 'ភ្នំពេញ', '开始画一只最大的猫', '一只猫']) for (const swapped of [false, true]) {
+    const text = Buffer.from(comment, 'utf16le'), block = tiff([[0x010f, 2, ascii('Sony')]], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), swapped ? text.swap16() : text])]]);
+    const { exif } = (await reader.scanImageMetadata(jpegWith(exifSegment(block)))).rawMetadata;
+    if (swapped) assert.notEqual(exif.UserComment, undefined); else assert.equal(exif.UserComment, comment, 'follows the little-endian file');
+  }
+  const swappedPrompt = Buffer.from('一只猫, 1girl, Steps: 20', 'utf16le').swap16(), mixed = await reader.scanImageMetadata(jpegWith(exifSegment(tiff([], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), swappedPrompt])]]))));
+  assert.equal(mixed.rawMetadata.exif.UserComment, '一只猫, 1girl, Steps: 20', 'Latin text shows that the other byte order was used');
+  const prompt = `夕阳下的城市，${'山川河流'.repeat(40)}\nNegative prompt: 模糊\nSteps: 20, Sampler: Euler a, Seed: 5`, source = jpegWith(exifSegment(tiff([], [[0x9286, 7, Buffer.concat([Buffer.from('UNICODE\0'), Buffer.from(prompt, 'utf16le')])]])));
+  const scan = await reader.scanImageMetadata(source);assert.equal(scan.rawMetadata.exif.UserComment, prompt);assert.equal(scan.aiProvenance.status, 'TRACES');assert.equal(await verified(await clean(source, 'ai'), 'ai'), true);
+});
+test('A colour profile with a forged number of translations is reported, not followed', async () => {
+  const profile = (count, size = 12) => {
+    const icc = Buffer.alloc(400);icc.writeUInt32BE(400, 0);icc.write('acsp', 36);icc.writeUInt32BE(1, 128);icc.write('desc', 132);icc.writeUInt32BE(200, 136);icc.writeUInt32BE(60, 140);
+    icc.write('mluc', 200);icc.writeUInt32BE(count, 208);icc.writeUInt32BE(size, 212);icc.write('enUS', 216);icc.writeUInt32BE(4, 220);icc.writeUInt32BE(28, 224);icc.write('\0P\0' + '3', 228);
+    return jpegWith(segment(226, Buffer.concat([Buffer.from('ICC_PROFILE\0\x01\x01'), icc])));
+  };
+  const good = await reader.scanImageMetadata(profile(1));assert.equal(good.rawMetadata.icc.ProfileDescription, 'P3');assert.equal(good.privacyReport.inspectionWarning, undefined);
+  for (const [count, size] of [[100000, 0], [100000, 12], [2, 4]]) assert.match((await reader.scanImageMetadata(profile(count, size))).privacyReport.inspectionWarning ?? '', /could not be read/, `${count} entries of ${size} bytes`);
+});
+test('IPTC that Photoshop stores as whole numbers in TIFF files is read, and a forged count is not followed', async () => {
+  const iptc = Buffer.from([0x1c, 2, 105, 0, 5, ...Buffer.from('Hello'), 0x1c, 2, 80, 0, 3, ...Buffer.from('Ann')]);
+  const photo = blobOf(tiff([[0x010f, 2, ascii('Cam')], [0x83bb, 4, iptc]], [], GPS), 'image/tiff');
+  const scan = await reader.scanImageMetadata(photo);
+  assert.equal(scan.privacyReport.inspectionWarning, undefined);
+  assert.equal(scan.rawMetadata.iptc.Headline, 'Hello');assert.equal(scan.rawMetadata.iptc.Byline, 'Ann');assert.equal(scan.rawMetadata.exif.Make, 'Cam');assert.equal(scan.privacyReport.hasGps, true);
+  // One number means four bytes of IPTC, and not a block of that many bytes.
+  const started = Date.now(), forged = await reader.scanImageMetadata(blobOf(tiff([[0x010f, 2, ascii('Cam')], [0x83bb, 4, Buffer.from([0, 0, 0, 24])]]), 'image/tiff'));
+  assert.equal(forged.rawMetadata.exif.Make, 'Cam');assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
+test('XMP fields are read whatever their prefix is called, and a forged size of an XMP block is not followed', async () => {
+  const labelled = await reader.scanImageMetadata(jpegWith(segment(225, Buffer.concat([Buffer.from('http://ns.adobe.com/xap/1.0/\0'), Buffer.from(xmp('<valueOf:City>Hobart</valueOf:City><dc:toString>Text</dc:toString>'))]))));
+  assert.equal(labelled.rawMetadata.xmp.City, 'Hobart');assert.equal(labelled.rawMetadata.xmp.toString, 'Text');
+  const started = Date.now(), forged = await reader.scanImageMetadata(blobOf(tiff([[0x010f, 2, ascii('Cam')], [0x02bc, 4, Buffer.from([0, 0, 0, 6])]]), 'image/tiff'));
+  assert.equal(forged.rawMetadata.exif.Make, 'Cam');assert.equal(forged.privacyReport.inspectionWarning, undefined);assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
+test('PNG text named like a built-in property opens and is cleaned like any other text', async () => {
+  for (const key of ['constructor', '__proto__', 'hasOwnProperty', 'toString']) {
+    const source = pngWith(textChunk(key, 'Made with Midjourney'), textChunk('Title', 'Kept')), scan = await reader.scanImageMetadata(source);
+    assert.equal(scan.aiProvenance.status, 'TRACES', key);const result = await clean(source, 'ai');assert.equal(await verified(result, 'ai'), true);
+    const text = await reader.parsePngTextChunks(result);assert.equal(Object.hasOwn(text, key), false, key);assert.equal(text.Title, 'Kept');
+  }
+  assert.equal((await reader.scanImageMetadata(jpegWith(xmpSegment('<Iptc4xmpExt:DigitalSourceType>constructor</Iptc4xmpExt:DigitalSourceType>')))).aiProvenance.status, 'CLEAN', 'an unknown source type is not an AI label');
+});
 test('Importing a ZIP stops at the free space in the queue', async () => {
   const zip = rawZip(Array.from({ length: 6 }, (_, index) => ({ name: Buffer.from(`${index}.png`), data: Buffer.concat([png, Buffer.alloc(1048576)]) })));
   const { files, skipped } = await extractZipImages(zip, 'a.zip', { maxFiles: 500, maxBytes: 2.5 * 1048576 });assert.equal(files.length, 2);assert.equal(skipped, 4);

@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The app's own commands, for the app's own pages. The page has no access to files, the shell or the network.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-picked",
+    "allow-choose-folder",
+    "allow-clean",
+    "allow-cancel",
+    "allow-show-in-folder",
+    "allow-remember-options",
+    "allow-set-busy",
+    "allow-has-key",
+    "allow-save-key",
+    "allow-analyze"
+  ]
+}

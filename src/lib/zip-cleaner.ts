@@ -104,7 +104,7 @@ async function cleanOnce(source: Blob, scan: MetadataScan, level: AiCleanLevel, 
     const blob = await removeAiMetadataFromBlob(source, scan.rawMetadata, { level, keepAttribution });
     // The written bytes are parsed again, so this checks exactly what goes into the archive.
     return { blob, problem: cleaningProblem(await scanImageMetadata(blob), level) };
-  } catch (error) { return { blob: source, problem: errorMessage(error) }; }
+  } catch (error) { return { blob: source, problem: errorMessage(error).replace(/\.$/, '') }; }
 }
 
 /** What to write for an entry: new content, the entry exactly as it is stored, or nothing. */
@@ -129,7 +129,7 @@ async function cleanImage(bytes: Uint8Array, format: string, path: string, label
     attempt = await cleanOnce(source, scan, 'all', true);
     outcome = 'stripped';
   }
-  if (attempt.problem) return { result: { ...base, outcome: 'failed', note: `${attempt.problem}. Left out of the cleaned archive.` } };
+  if (attempt.problem) return { result: { ...base, outcome: 'failed', note: `${attempt.problem}. Left out of the cleaned copy.` } };
   const converted = attempt.blob.type && attempt.blob.type !== format;
   // HEIC, AVIF and TIFF are converted to PNG; the file name follows the new format.
   const output = converted ? `${withoutExtension(path)}.${EXTENSION[attempt.blob.type] ?? 'png'}` : path;

@@ -7,7 +7,7 @@ import { heifMetadata } from './heif';
 import { isExifSegment, isIccSegment, JPEG, jpegPacket, jpegSegments, jpegXmpPackets } from './jpeg';
 import { buildMetaFile, checkImageSize } from './meta-file';
 import { imageFormat, containerPackets, gifBlocks, isPngText, isRawProfileKey, MIRRORED_SNAPSHOT_FIELDS, nativeExifData, PNG_XMP_KEY, pngChunk, pngTextKey, readEmbeddedSnapshot, readNativeUserComment } from './metadata-writer';
-import { readExif, tiffBlock, writeExif } from './tiff';
+import { readExif, tiffBlock, TYPE_SIZE, writeExif } from './tiff';
 import { parseXmp } from './xmp';
 
 /** Largest text, XMP packet and EXIF block that is read. Larger ones are reported as unreadable rather than skipped silently. */
@@ -29,15 +29,26 @@ export function decodeUserComment(value: unknown, littleEndian?: boolean): unkno
   const body = bytes.slice(8);
   if (prefix === 'UNICODE\0') {
     if (body.length % 2) body.push(0);
-    let evenZeros = 0, oddZeros = 0;
-    body.forEach((byte, index) => { if (!byte) { if (index % 2) oddZeros++; else evenZeros++; } });
-    // ASCII-range text reveals its byte order; otherwise follow the TIFF header, as the EXIF spec intends.
-    const encoding = evenZeros === oddZeros ? (littleEndian ? 'utf-16le' : 'utf-16be') : evenZeros > oddZeros ? 'utf-16be' : 'utf-16le';
+    const view = new DataView(new Uint8Array(body).buffer);
+    const latin = (little: boolean) => {
+      const found: number[] = [];
+      for (let at = 0; at < body.length; at += 2) { const unit = view.getUint16(at, little); if (unit && unit < 256) found.push(unit); }
+      return found;
+    };
+    // The text follows the byte order of the TIFF header, as the EXIF spec intends, unless Latin text shows that it was written
+    // the other way round. Common characters such as 一 (U+4E00), 最 (U+6700) and the wide space (U+3000) look like a single
+    // letter or zero when their bytes are swapped, so only spaces, punctuation, other digits, or a majority count.
+    const stored = !!littleEndian, other = latin(!stored);
+    const swapped = other.length > latin(stored).length && (other.some((unit) => unit < 0x4e && unit !== 0x30) || other.length * 4 > body.length);
+    const encoding = stored !== swapped ? 'utf-16le' : 'utf-16be';
     try { return new TextDecoder(encoding).decode(new Uint8Array(body)).replace(/\0+$/, ''); } catch { return value; }
   }
   if (prefix.startsWith('ASCII') || prefix === '\0'.repeat(8)) return new TextDecoder().decode(new Uint8Array(body)).replace(/\0+$/, '');
   return value;
 }
+
+/** UTF-16 text without a single zero byte (Chinese, Khmer) does not show its byte order, so it has to come from the EXIF block. */
+const isUnicodeComment = (value: unknown) => typeof value === 'string' ? value.startsWith('UNICODE') : value instanceof Uint8Array && latin1(value.subarray(0, 7)) === 'UNICODE';
 
 interface PngTextContent {
   /** Text by keyword. The values of a repeated keyword are joined, so none is hidden behind the last one. */
@@ -84,6 +95,32 @@ export function decodeRawProfile(value: string): Uint8Array {
 }
 
 const EXIFR_OPTIONS = { tiff: true, icc: true, iptc: true, jfif: true, ihdr: true, exif: true, gps: true, makerNote: true, userComment: true, translateKeys: true, reviveValues: true, translateValues: false, sanitize: false, mergeOutput: false };
+interface ExifrParser {
+  chunk: { getUint16(offset: number): number; getUint32(offset: number): number; getUint8Array(offset: number, length: number): Uint8Array };
+  parseMluc(offset: number): unknown;
+  parseTag(offset: number, tag: number, block: string): unknown;
+}
+const exifrParser = (type: string) => (exifr as unknown as { segmentParsers: Map<string, { prototype: ExifrParser }> }).segmentParsers.get(type)!.prototype;
+/*
+ * exifr trusts the number of translated names in a colour profile, so a forged number would keep it busy for minutes and
+ * fill the memory. Real profiles have about 40.
+ */
+const iccParser = exifrParser('icc'), readTranslations = iccParser.parseMluc;
+iccParser.parseMluc = function (this: ExifrParser, offset: number) {
+  const count = this.chunk.getUint32(offset + 8);
+  if (count > 256 || (count > 1 && this.chunk.getUint32(offset + 12) < 12)) throw new Error('The colour profile is damaged.');
+  return readTranslations.call(this, offset);
+};
+/*
+ * Photoshop stores IPTC in TIFF files as a list of whole numbers. exifr expects bytes: a list made it give up on the whole
+ * file, and it took a single number for the size of a block to create. The stored bytes are the same for every type, so
+ * the three blocks inside a TIFF directory are always read as bytes.
+ */
+const EMBEDDED_BLOCKS = new Set([0x02bc /* XMP */, 0x83bb /* IPTC */, 0x8773 /* ICC */]), tiffParser = exifrParser('tiff'), readTag = tiffParser.parseTag;
+tiffParser.parseTag = function (this: ExifrParser, offset: number, tag: number, block: string) {
+  const size = block === 'ifd0' && EMBEDDED_BLOCKS.has(tag) ? (TYPE_SIZE[this.chunk.getUint16(offset + 2)] ?? 0) * this.chunk.getUint32(offset + 4) : 0;
+  return size ? this.chunk.getUint8Array(size <= 4 ? offset + 8 : this.chunk.getUint32(offset + 8), size) : readTag.call(this, offset, tag, block);
+};
 interface ParsedBlocks { blocks: Record<string, any>; /** exifr lists its errors in the result instead of throwing them. */ failed: boolean }
 async function parseBlocks(bytes: Uint8Array, options: object = { xmp: false }): Promise<ParsedBlocks> {
   const { errors, ...blocks } = await exifr.parse(bytes.slice().buffer as ArrayBuffer, { ...EXIFR_OPTIONS, ...options }) ?? {};
@@ -329,7 +366,7 @@ export async function scanImageMetadata(file: Blob): Promise<MetadataScan> {
 
   raw.exif = { ...raw.ifd0, ...raw.exif };
   delete raw.ifd0;
-  const nativeComment = typeof raw.exif.UserComment === 'string' && raw.exif.UserComment.startsWith('UNICODE') ? readNativeUserComment(native) : null;
+  const nativeComment = isUnicodeComment(raw.exif.UserComment) ? readNativeUserComment(native) : null;
   if (nativeComment) raw.exif.UserComment = decodeUserComment(nativeComment.binary, nativeComment.littleEndian);
   for (const block of [raw.exif, raw]) {
     for (const key of ['UserComment', 'userComment']) if (block?.[key] !== undefined) block[key] = decodeUserComment(block[key]);

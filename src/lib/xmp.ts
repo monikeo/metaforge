@@ -112,11 +112,12 @@ function toValue(element: Node): XmpValue | undefined {
 
 /** Parses an XMP packet. Throws when the packet is nested too deeply or has too many elements to be ordinary metadata. */
 export function parseXmp(xml: string): XmpNamespaces {
-  const output: XmpNamespaces = {};
+  // Prefixes and names come from the file. Without a prototype, "valueOf" is as unknown as any other name.
+  const output: XmpNamespaces = Object.create(null);
   const assign = (name: string, value: XmpValue | undefined) => {
     const prefix = name.slice(0, name.indexOf(':')), key = localName(name);
     if (value === undefined || value === '' || !isProperty(name) || UNSAFE.has(prefix) || UNSAFE.has(key)) return;
-    const group = output[prefix] ??= {};
+    const group = output[prefix] ??= Object.create(null) as Record<string, XmpValue>;
     if (!(key in group)) group[key] = value;
   };
   const visit = (element: Node) => {

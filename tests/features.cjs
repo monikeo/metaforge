@@ -94,6 +94,21 @@ check('renaming, history and Restore give back the original file', async ({ page
   const renamed = (await download()).name; assert.match(renamed, /^new.*v1\.2.*\.jpg$/); assert.doesNotMatch(renamed, /[:/\\]/);
 });
 
+check('a download right after an edit holds that edit, and nothing is called saved before it is', async ({ page, add, save, toast }) => {
+  await add([image('title.jpg')]);
+  await page.getByRole('textbox', { name: 'SEO title', exact: true }).fill('Harbour at dawn');
+  const file = await save(() => page.evaluate(() => {
+    window.savedTooEarly = false;
+    new MutationObserver(() => { if (document.querySelector('header').innerText.includes('SEO Saved to Image')) window.savedTooEarly = true; }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    const visible = (button) => button.getClientRects().length > 0;
+    [...document.querySelectorAll('button')].find((button) => visible(button) && button.textContent.includes('Save SEO to Image')).click();
+    [...document.querySelectorAll('button[aria-label="Download image"]')].find(visible).click();
+  }));
+  await toast('SEO Saved to Image');
+  assert.ok(file.bytes.includes('Harbour at dawn'), 'the title is in the downloaded file');
+  assert.equal(await page.evaluate(() => window.savedTooEarly), false, 'the progress text in the header does not claim success');
+});
+
 check('the three privacy buttons remove what they promise', async ({ page, sample, save, toast }) => {
   await sample(); await page.getByRole('button', { name: 'Privacy Shield' }).click();
   const read = async () => { const file = await save(() => page.getByRole('button', { name: 'Download image', exact: true }).click()); return { ...file, tags: await exifr.parse(file.bytes, { gps: true, xmp: true, iptc: true, tiff: true, exif: true }).catch(() => null) }; };
@@ -157,15 +172,15 @@ check('batch edit and rename change every selected file', async ({ page, add, sa
   assert.ok((await zip.file('metaforge_export/trip-001.jpg').async('nodebuffer')).includes('Alex Batch')); assert.deepEqual(await zip.file('metaforge_export/c.jpg').async('nodebuffer'), jpg, 'unselected files are untouched');
 });
 
-check('imports and batch jobs can be cancelled midway, and the list stays usable', async ({ page, names, save, toast }) => {
+check('imports and batch jobs can be cancelled midway, and the list stays usable', async ({ page, save, toast }) => {
   // Presses Cancel as soon as a few files are done, without a round trip to the test.
   const cancelAfter = (pattern) => page.evaluate((source) => { const done = new RegExp(source); const timer = setInterval(() => { const button = [...document.querySelectorAll('header button')].find((item) => /cancel/i.test(item.getAttribute('aria-label') ?? item.textContent)); if (button && done.test(document.querySelector('header').innerText)) { clearInterval(timer); button.click(); } }, 5); }, pattern);
   const files = Array.from({ length: 120 }, (_, index) => image(`n${index}.jpg`, Buffer.concat([withSegments(aiComment), Buffer.alloc(200000)])));
   await cancelAfter('.'); await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files); await toast('Import Cancelled');
-  await page.waitForTimeout(500); const kept = (await names()).length; assert.ok(kept < 120, `${kept} of 120 images were added after cancelling`);
-  await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files.slice(kept)); await page.waitForFunction(() => document.querySelectorAll('[role="group"][aria-label*="."]').length === 120, null, { timeout: 60000 });
+  await page.waitForTimeout(500); const kept = Number((await page.getByText(/^Queue \(\d+\)$/).first().textContent()).match(/\d+/)[0]); assert.ok(kept < 120, `${kept} of 120 images were added after cancelling`);
+  await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files.slice(kept)); await page.getByText('Queue (120)').first().waitFor({ timeout: 60000 });
   await cancelAfter('.'); await page.keyboard.press('Control+k'); await page.getByRole('dialog', { name: 'Command menu' }).getByRole('option', { name: /Remove AI Labels/ }).click(); await toast(/cancelled$/);
-  assert.equal((await names()).length, 120);
+  await page.getByText('Queue (120)').first().waitFor();
   const zip = await JSZip.loadAsync((await save(() => page.getByRole('button', { name: /^Export ZIP/ }).click())).bytes, { checkCRC32: true }), exported = await Promise.all(entries(zip).map((name) => zip.file(`metaforge_export/${name}`).async('nodebuffer')));
   const labelled = exported.filter((bytes) => bytes.includes('DALL-E')).length; assert.equal(exported.length, 120); assert.ok(labelled > 0, 'the job stopped midway'); assert.ok(exported.every((bytes) => bytes.length > 200000 || !bytes.includes('DALL-E')), 'no file is half written');
   return `${kept} imported before cancelling, ${120 - labelled} cleaned before cancelling`;
@@ -218,6 +233,7 @@ check('ZIP cleaning: the report and repeated downloads match the cleaned files',
   const contents = await JSZip.loadAsync(first.bytes, { checkCRC32: true }), kept = Object.keys(contents.files).filter((name) => !contents.files[name].dir).sort();
   assert.deepEqual(kept, ['x/=1+1.jpg', 'x/ok.jpg']); assert.deepEqual(await contents.file('x/ok.jpg').async('nodebuffer'), jpg);
   const report = parseCsv((await save(() => page.getByRole('button', { name: /^Download the report for/ }).click())).bytes.toString('utf8').replace(/^\uFEFF/, ''));
+  assert.equal(report.flat().filter((cell) => cell.endsWith('. Left out of the cleaned copy.') && !cell.includes('..')).length, 1, JSON.stringify(report));
   assert.ok(report.length >= 4); assert.equal(report.flat().some((cell) => /^[=+@-]/.test(cell)), false);
   const again = await save(() => page.locator('#main-content').getByRole('button', { name: 'Download', exact: true }).first().click()); assert.deepEqual(again.bytes, first.bytes);
   await page.getByRole('button', { name: /^Forget / }).click(); await page.getByRole('button', { name: /^Download the report for/ }).waitFor({ state: 'detached' });
@@ -255,8 +271,8 @@ check('keyboard: / and Ctrl+K open the menu, ? opens help, Ctrl+Enter saves a ta
       // Nothing may leave the device. Only the app itself is ever contacted. Kaspersky adds its own script to every page on PCs that run it.
       page.on('request', (request) => { if (!/^https?:\/\/[\w.-]+\.kaspersky-labs\.com\//.test(request.url()) && !/^(blob|data):/.test(request.url()) && new URL(request.url()).origin !== new URL(base).origin) outside.push(request.url()); });
       page.setDefaultTimeout(12000);
-      // The page is ready for files once it listens for drops. On a busy computer that can be after the load event.
-      await page.addInitScript(() => { const listen = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (type, ...rest) { if (type === 'drop') window.__listening = true; return listen.call(this, type, ...rest); }; });
+      // The page is ready for files once the app listens for drops on the window. React listens earlier, on its own root, and that can be a second before the app does.
+      await page.addInitScript(() => { const listen = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (type, ...rest) { if (type === 'drop' && this === window) window.__listening = true; return listen.call(this, type, ...rest); }; });
       const tools = {
         page, downloads,
         add: async (files) => { await page.locator('input[aria-label="Choose image files"]').first().setInputFiles(files); await page.getByText(/Files Imported|Import|ZIP/).first().waitFor(); },

@@ -2,6 +2,7 @@
 
 import React, { memo, useCallback, useState } from 'react';
 import { useMetaForge } from '@/lib/store';
+import { THIS_WINDOW } from '@/lib/desktop';
 import { formatBytes } from '@/lib/format';
 import type { MetaFile } from '@/lib/types';
 import { 
@@ -22,6 +23,7 @@ import {
 import BatchActionsModal from './Batch/BatchActionsModal';
 import ConfirmDialog from './ConfirmDialog';
 import Thumbnail from './Thumbnail';
+import VirtualList from './VirtualList';
 
 const FORMAT_OPTIONS: [string, string][] = [['image/jpeg', 'JPEG'], ['image/png', 'PNG'], ['image/webp', 'WebP'], ['image/avif', 'AVIF'], ['image/heic', 'HEIC'], ['image/tiff', 'TIFF'], ['image/gif', 'GIF']];
 
@@ -40,7 +42,7 @@ const GalleryRow = memo(function GalleryRow({ file, isActive, isSelected, onOpen
       tabIndex={0}
       onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(file.id); } }}
       onClick={() => onOpen(file.id)}
-      className={`group relative flex items-center gap-2.5 p-2 rounded-xl border transition cursor-pointer select-none shrink-0 [content-visibility:auto] [contain-intrinsic-size:auto_5rem] ${
+      className={`group relative flex items-center gap-2.5 p-2 rounded-xl border transition cursor-pointer select-none ${
         isActive
           ? 'bg-neutral-800/90 border-purple-500 shadow-md'
           : 'bg-neutral-900/60 border-neutral-800 hover:bg-neutral-850 hover:border-neutral-700'
@@ -327,17 +329,20 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
             </button>
           </div>
         )}
-        {filteredFiles.map((file) => (
-          <GalleryRow
-            key={file.id}
-            file={file}
-            isActive={file.id === activeFileId}
-            isSelected={selected.has(file.id)}
-            onOpen={setActiveFile}
-            onToggle={toggleSelectFile}
-            onRemove={requestRemoval}
-          />
-        ))}
+        {filteredFiles.length > 0 && (
+          <VirtualList items={filteredFiles} estimate={80} label="Images in the queue">
+            {(file) => (
+              <GalleryRow
+                file={file}
+                isActive={file.id === activeFileId}
+                isSelected={selected.has(file.id)}
+                onOpen={setActiveFile}
+                onToggle={toggleSelectFile}
+                onRemove={requestRemoval}
+              />
+            )}
+          </VirtualList>
+        )}
       </div>
 
       {/* Batch Actions Modal */}
@@ -349,7 +354,7 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
       {confirmClear && (
         <ConfirmDialog
           title={`Clear ${files.length} image${files.length === 1 ? '' : 's'}?`}
-          description={`${modifiedCount} of them ${modifiedCount === 1 ? 'has' : 'have'} edits that exist only in this browser tab. Your original files on disk are not affected, but those edits cannot be recovered after clearing.`}
+          description={`${modifiedCount} of them ${modifiedCount === 1 ? 'has' : 'have'} edits that exist only in ${THIS_WINDOW}. Your original files on disk are not affected, but those edits cannot be recovered after clearing.`}
           confirmLabel="Clear queue"
           onCancel={() => setConfirmClear(false)}
           onConfirm={() => { setConfirmClear(false); clearFiles(); }}
@@ -369,7 +374,7 @@ export default function ImageGallery({ fill = false }: { fill?: boolean }) {
       {pendingRemoval && (
         <ConfirmDialog
           title="Remove this image?"
-          description={`“${pendingRemoval.name}” has edits that exist only in this browser tab. Removing it discards them. Your original file on disk is not affected.`}
+          description={`“${pendingRemoval.name}” has edits that exist only in ${THIS_WINDOW}. Removing it discards them. Your original file on disk is not affected.`}
           confirmLabel="Remove image"
           onCancel={() => setConfirmRemoveId(null)}
           onConfirm={() => { removeFile(pendingRemoval.id); setConfirmRemoveId(null); }}

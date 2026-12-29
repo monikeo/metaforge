@@ -1,6 +1,8 @@
 import type { AiCleanLevel } from './types';
 import { csvCell } from './csv';
 
+const isDesktop = process.env.NEXT_PUBLIC_DESKTOP === '1';
+
 /** Options, limits and results of ZIP cleaning. Kept apart from the cleaner, so pages can show them without loading it. */
 
 export interface ZipCleanOptions {
@@ -96,7 +98,7 @@ export function summarizeZipReport(report: ZipCleanReport): string {
 }
 /** A spreadsheet of what happened to every file. */
 export function zipReportCsv(report: ZipCleanReport): string {
-  const rows: unknown[][] = [['File', 'Result', 'In cleaned ZIP as', 'AI markers found', 'AI tool', 'Bytes before', 'Bytes after', 'Note'],
+  const rows: unknown[][] = [['File', 'Result', isDesktop ? 'Saved as' : 'In cleaned ZIP as', 'AI markers found', 'AI tool', 'Bytes before', 'Bytes after', 'Note'],
     ...report.entries.map((entry) => [entry.path, ZIP_OUTCOME_LABELS[entry.outcome], entry.output ?? '', entry.markers, entry.generator ?? '', entry.before, entry.after ?? '', entry.note ?? ''])];
   return `\uFEFF${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n`;
 }

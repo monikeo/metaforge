@@ -10,6 +10,7 @@ const fixture = (file) => fs.readFileSync(`${__dirname}/fixtures/${file}`);
 const crc32 = (data) => { let crc = ~0; for (const byte of data) { crc ^= byte; for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0); } return ~crc >>> 0; };
 const chunk = (type, data) => { const out = Buffer.alloc(12 + data.length); out.writeUInt32BE(data.length); out.write(type, 4, 'latin1'); data.copy(out, 8); out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length); return out; };
 const png = fixture('image.png'), afterHeader = 33;
+const jpg = fixture('image.jpg'), jpgWithAiLabel = Buffer.concat([jpg.subarray(0, 2), Buffer.from('fffe0019', 'hex'), Buffer.from('Generated with DALL-E 3'), jpg.subarray(2)]);
 const pngWithText = Buffer.concat([png.subarray(0, afterHeader), chunk('tEXt', Buffer.from('Author\0Jamie Rivera', 'latin1')), png.subarray(afterHeader)]);
 
 (async () => {
@@ -17,6 +18,9 @@ const pngWithText = Buffer.concat([png.subarray(0, afterHeader), chunk('tEXt', B
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   const page = await context.newPage(), errors = [], failures = [];
   collectPageErrors(page, errors);
+  // Only WebKit reports these as page errors: layout that keeps changing while it is measured.
+  await context.exposeFunction('reportLayoutLoop', (message) => { errors.push(message); });
+  await context.addInitScript(() => window.addEventListener('error', (event) => { if (/ResizeObserver/.test(event.message)) void window.reportLayoutLoop(event.message); }));
   page.setDefaultTimeout(8000);
   const check = async (name, run) => {
     try { await run(); console.log(`PASS ${engine}: ${name}`); }
@@ -125,6 +129,37 @@ const pngWithText = Buffer.concat([png.subarray(0, afterHeader), chunk('tEXt', B
       const [a, b] = [page.getByRole('combobox', { name: 'Image for Asset A' }), page.getByRole('combobox', { name: 'Image for Asset B' })];
       await a.waitFor();
       for (const [own, other] of [[a, b], [b, a]]) assert.deepEqual(await own.evaluate((node) => [...node.options].filter((option) => option.disabled).map((option) => option.value)), [await other.inputValue()]);
+    });
+
+    await check('a long list draws only the rows near the visible part, and all of them can be reached', async () => {
+      const long = await context.newPage(); long.setDefaultTimeout(8000);
+      try {
+        await long.goto(base); await long.locator('input[aria-label="Choose image files"]').first().setInputFiles(Array.from({ length: 200 }, (_, index) => ({ name: `n${index}.jpg`, mimeType: 'image/jpeg', buffer: jpg })));
+        await long.getByText('Queue (200)').first().waitFor({ timeout: 30000 });
+        const list = long.getByRole('list', { name: 'Images in the queue' }).filter({ visible: true }), look = () => list.evaluate((node) => { const rows = [...node.querySelectorAll('[data-row]')].map((row) => ({ at: Number(row.getAttribute('aria-posinset')), of: row.getAttribute('aria-setsize'), box: row.getBoundingClientRect() })); return { count: rows.length, first: rows[0].at, last: rows.at(-1).at, of: rows[0].of, overlap: rows.some((row, index) => index && row.at === rows[index - 1].at + 1 && Math.abs(row.box.top - rows[index - 1].box.bottom - 8) > 1) }; });
+        const top = await look(); assert.ok(top.count < 60, `${top.count} of 200 rows are drawn`); assert.deepEqual([top.first, top.of, top.overlap], [1, '200', false]);
+        await list.locator('[role="group"]').first().focus();
+        await list.evaluate((node) => { node.parentElement.scrollTop = node.parentElement.scrollHeight; }); await long.waitForFunction(() => [...document.querySelectorAll('[aria-posinset="200"]')].some((row) => row.getClientRects().length));
+        const end = await look(); assert.equal(end.last, 200); assert.ok(end.count < 60); assert.equal(await long.evaluate(() => document.activeElement?.closest('[data-row]')?.getAttribute('aria-posinset')), '1', 'the focused row stays');
+        await long.keyboard.press('Tab'); assert.equal(await long.evaluate(() => document.activeElement?.closest('[data-row]')?.getAttribute('aria-posinset')), '1', 'Tab continues inside the focused row');
+        await list.evaluate((node) => { node.parentElement.scrollTop = 0; }); await list.locator('[aria-posinset="6"]').waitFor();
+        for (let press = 0; press < 90; press++) await long.keyboard.press('Tab');
+        const reached = Number(await long.evaluate(() => document.activeElement?.closest('[data-row]')?.getAttribute('aria-posinset'))); assert.ok(reached > 25, `Tab reached row ${reached}`);
+      } finally { await long.close(); }
+    });
+
+    await check('a list that grows while it is on screen is measured without layout loops', async () => {
+      const long = await context.newPage(); long.setDefaultTimeout(8000);
+      const more = (count, from) => long.locator('input[aria-label="Choose image files"]').first().setInputFiles(Array.from({ length: count }, (_, index) => ({ name: `${index % 3 ? 'photo' : 'a very long name that has to wrap somewhere'} ${from + index}.jpg`, mimeType: 'image/jpeg', buffer: index % 2 ? jpgWithAiLabel : jpg })));
+      try {
+        // With animations, sizes also change while rows appear.
+        await long.emulateMedia({ reducedMotion: 'no-preference' }); await long.goto(base); await more(5, 0); await long.getByText('Queue (5)').first().waitFor(); await long.getByRole('link', { name: 'AI Label Remover', exact: true }).first().click(); await long.locator('[aria-setsize="5"]').first().waitFor();
+        const before = errors.length; await more(100, 10); await long.locator('[aria-setsize="105"]').first().waitFor({ timeout: 30000 }); await long.waitForTimeout(400);
+        assert.deepEqual(errors.splice(before), []);
+        const rows = await long.locator('[aria-setsize="105"]').evaluateAll((all) => all.map((row) => ({ at: Number(row.getAttribute('aria-posinset')), box: row.getBoundingClientRect() })));
+        assert.ok(rows.length < 60, `${rows.length} rows are drawn`);
+        rows.forEach((row, index) => { if (index && row.at === rows[index - 1].at + 1) { const space = row.box.top - rows[index - 1].box.bottom; assert.ok(space >= 0 && space < 20, `${space} px between rows ${row.at - 1} and ${row.at}`); } });
+      } finally { await long.close(); }
     });
 
     await check('notifications are announced from a region that was there before them', async () => {

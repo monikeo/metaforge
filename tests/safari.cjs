@@ -48,8 +48,15 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
   await driver.wait(async()=>await(await css(selector)).getProperty('value')==='',5000,`Native Safari did not clear ${selector}.`);
   let entered='';
   for(const character of value){
-   entered+=character;await(await css(selector)).sendKeys(character);
-   await driver.wait(async()=>await(await css(selector)).getProperty('value')===entered,5000,`Native Safari did not finish entering character ${entered.length} in ${selector}.`);
+   const before=entered,arrived=()=>driver.wait(async()=>await(await css(selector)).getProperty('value')===entered,5000,`Native Safari did not finish entering character ${entered.length} in ${selector}.`);
+   entered+=character;await driver.executeScript('window.__qaKeydowns=0');await(await css(selector)).sendKeys(character);
+   // SafariDriver sometimes drops a key. It is sent again only if the page never received it, so a letter that the app loses still fails.
+   await arrived().catch(async error=>{
+    const [keys,value]=[await driver.executeScript('return window.__qaKeydowns'),await(await css(selector)).getProperty('value')];
+    if(keys||value!==before){console.error('Typing state',{keys,value,expected:entered});throw error}
+    console.warn(`SafariDriver dropped character ${entered.length} in ${selector}; sending it again.`);
+    await(await css(selector)).sendKeys(character);await arrived();
+   });
    await driver.executeAsyncScript(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
   }
   assert.equal(await(await css(selector)).getProperty('value'),value,'Native Safari did not enter the complete test input.');
@@ -84,7 +91,8 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
    }))).then(done);
   });
  const observePage=()=>driver.executeScript(function(){
-  window.__qaErrors=[];window.__qaToasts=[];window.__qaClicks=[];window.__qaInput=[];
+  window.__qaErrors=[];window.__qaToasts=[];window.__qaClicks=[];window.__qaInput=[];window.__qaKeydowns=0;
+  addEventListener('keydown',()=>window.__qaKeydowns++,true);
   addEventListener('error',event=>window.__qaErrors.push(event.message));
   addEventListener('unhandledrejection',event=>window.__qaErrors.push(String(event.reason?.message||event.reason)));
   addEventListener('click',event=>window.__qaClicks.push(event.target.closest('button,a')?.textContent),true);

@@ -12,18 +12,21 @@ import {
   AiCleanLevel
 } from './types';
 import { engineCapacity, runTask } from './image-engine';
-import type { ImageEdit } from './image-tasks';
+import type { ImageEdit, TaskCallbacks } from './image-tasks';
 import { buildMetaFile, checkImageSize } from './meta-file';
 import { isExifDateTag, normalizeExifDate, seoFromRaw, SUPPORTED_FORMATS_LABEL } from './metadata-text';
 import type { NativeEdit } from './metadata-writer';
 import { localDate } from './format';
 import { ZipWriter } from './zip-archive';
-import { DEFAULT_ZIP_BEHAVIOUR, summarizeZipReport, zipReportCsv, ZipCancelledError, type ZipBehaviour, type ZipCleanReport } from './zip-report';
+import { DEFAULT_ZIP_BEHAVIOUR, summarizeZipReport, zipReportCsv, ZipCancelledError, type ZipBehaviour, type ZipCleanOptions, type ZipCleanReport } from './zip-report';
 import { analyzePrivacyRisks } from './privacy-rules';
 import { workspaceHref, workspaceView } from './navigation';
 import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel } from './ai-models';
 import { buildMetadataCsv, metadataJson } from './catalog-export';
 import { saveAs } from 'file-saver';
+import { chooseFolder, cleanOnDisk, diskItems, saveKey, SAVED_KEY, showInFolder, type DiskItem } from './desktop';
+
+const isDesktop = process.env.NEXT_PUBLIC_DESKTOP === '1';
 
 const DEFAULT_PRESETS: MetadataPreset[] = [
   {
@@ -82,10 +85,16 @@ const DEFAULT_PRESETS: MetadataPreset[] = [
 ];
 export const BUILT_IN_PRESET_IDS = DEFAULT_PRESETS.map((preset) => preset.id);
 const AI_CLEAN_LEVELS: AiCleanLevel[] = ['ai', 'private', 'all'];
-/** `source` is the archive on disk: unchanged files in the cleaned copy are read from it while downloading. */
-export interface ZipResultItem { id: string; createdAt: number; name: string; blob: Blob; report: ZipCleanReport; source: Blob }
+/**
+ * `source` is the archive on disk: unchanged files in the cleaned copy are read from it while downloading.
+ * The desktop app saves the copy itself, so its results have a place on disk instead.
+ */
+export type ZipResultItem = { id: string; createdAt: number; name: string; report: ZipCleanReport } & ({ blob: Blob; source: Blob; saved?: undefined } | { saved: DiskItem | null; blob?: undefined });
+type CleanedFiles = ZipResultItem extends infer Item ? Item extends unknown ? Omit<Item, 'id' | 'createdAt'> : never : never;
+/** One archive, or in the desktop app also a folder or a group of files, that is cleaned as one job. */
+interface CleanWork { name: string; label: string; clean: (options: ZipCleanOptions, callbacks: TaskCallbacks) => Promise<CleanedFiles> }
 /** Cleaned archives stay in memory for downloading again; older ones are released. */
-const ZIP_RESULTS_KEPT = 3;
+const ZIP_RESULTS_KEPT = isDesktop ? 20 : 3;
 /** Import limits, shown in the sidebar and enforced when adding files. */
 export const QUEUE_LIMITS = { files: 500, bytes: 256 * 1024 * 1024 } as const;
 
@@ -191,6 +200,12 @@ export interface MetaForgeState {
   zipResults: ZipResultItem[];
   downloadZipResult: (id: string) => Promise<void>;
   downloadZipReport: (id: string) => void;
+  /** Desktop app: cleans copies of files, folders and archives directly on disk, without the limits of the image list. */
+  cleanDiskItems: (items: DiskItem[]) => Promise<boolean>;
+  /** Desktop app: where cleaned copies are saved. Next to the originals when no folder is chosen. */
+  outputFolder: DiskItem | null;
+  chooseOutputFolder: () => Promise<void>;
+  resetOutputFolder: () => void;
   removeZipResult: (id: string) => void;
   /** Adds the images inside archives to the queue. */
   importZipArchives: (archives: File[]) => Promise<boolean>;
@@ -320,6 +335,8 @@ const persistedStorage: PersistStorage<Partial<MetaForgeState>> = {
   removeItem: (name) => { try { localStorage.removeItem(name); } catch { /* Storage may be disabled. */ } }
 };
 let operationQueue: Promise<unknown> = Promise.resolve();
+/** The latest edit of an image that is not finished yet. A download waits for it. */
+const pendingEdits = new Map<string, Promise<unknown>>();
 let importGeneration = 0;
 let activeBatch: { controller: AbortController; type: BatchJob['type'] } | null = null;
 let cancelRequested = false;
@@ -377,13 +394,18 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     const parsed = await buildMetaFile(new File([blob], safeFilename(file.name, blob.type), { type: blob.type, lastModified: file.lastModified }), scan);
     return { ...file, ...parsed, id: file.id, originalBlob: source ?? file.originalBlob, inMemory: true, modifiedBlob: blob, history: file.history };
   };
-  const mutate = (id: string, action: string, transform: (file: MetaFile) => Promise<MetaFile>) => run(action, async () => {
-    const file = get().files.find((f) => f.id === id);
-    if (!file) throw new Error('This image is no longer in the queue.');
-    if (!commit(file, await transform(file), action)) throw new Error('The image was removed before the operation finished.');
-    get().addToast({ type: 'success', title: action });
-    return true;
-  });
+  const mutate = (id: string, action: string, transform: (file: MetaFile) => Promise<MetaFile>) => {
+    const result = run('Saving changes…', async () => {
+      const file = get().files.find((f) => f.id === id);
+      if (!file) throw new Error('This image is no longer in the queue.');
+      if (!commit(file, await transform(file), action)) throw new Error('The image was removed before the operation finished.');
+      get().addToast({ type: 'success', title: action });
+      return true;
+    });
+    pendingEdits.set(id, result);
+    void result.finally(() => { if (pendingEdits.get(id) === result) pendingEdits.delete(id); });
+    return result;
+  };
   const batch = (
     name: string, type: BatchJob['type'], ids: string[],
     transform: (file: MetaFile, index: number, signal: AbortSignal) => Promise<MetaFile>,
@@ -447,6 +469,56 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
       }
     };
   };
+  const cleanFiles = (works: CleanWork[], things: string) => {
+    if (!works.length) return Promise.resolve(false);
+    return run(works.length === 1 ? `Cleaning ${works[0].name}…` : `Cleaning ${works.length} ${things}…`, async () => {
+      // Fixed at the start, so all archives of a job are cleaned in the same way.
+      const { aiCleanLevel: level, aiKeepAttribution: keepAttribution, zipBehaviour } = get(), options = { level, keepAttribution, ...zipBehaviour };
+      let ok = true;
+      for (const { name, label, clean } of works) {
+        const { job, signal, publish, finish } = startJob(label, 'CLEAN_ZIP');
+        let published = 0;
+        try {
+          const result = await clean(options, {
+            signal,
+            onProgress: ({ phase, done, total, current, percent }) => {
+              job.total = total; job.completed = done;
+              job.progress = phase === 'packaging' ? 95 + Math.floor(percent / 20) : total ? Math.min(95, Math.floor((done / total) * 95)) : 0;
+              // Thousands of small files would otherwise re-render the page for every one of them.
+              if (phase === 'cleaning' && Date.now() - published < 100) return;
+              published = Date.now();
+              set({ processingMessage: phase === 'packaging' ? `Packaging ${current}: ${Math.round(percent)}%` : `${name}: ${Math.min(done + 1, total)}/${total} · ${current.split('/').pop()}` });
+              publish();
+            }
+          });
+          const { report } = result, failures = report.entries.filter((entry) => entry.outcome === 'failed');
+          job.total = report.entries.length; job.completed = report.entries.length - failures.length; job.failed = failures.length;
+          job.errors = failures.map((entry) => `${entry.path}: ${entry.note ?? 'Could not be cleaned.'}`);
+          finish(failures.length ? 'FAILED' : 'COMPLETED');
+          set((state) => ({ zipResults: [{ id: uid(), createdAt: Date.now(), ...result }, ...state.zipResults].slice(0, ZIP_RESULTS_KEPT) }));
+          if (failures.length) ok = false;
+          // An archive with nothing left in it is not worth a download; the report explains why.
+          if (!report.entries.some((entry) => entry.output)) {
+            get().addToast({ type: 'error', title: `Nothing Left in ${name}`, description: `${summarizeZipReport(report)} Show the files in the list of ${isDesktop ? 'finished jobs' : 'cleaned archives'} for the reasons.` });
+            continue;
+          }
+          if (result.blob) saveAs(result.blob, result.name);
+          get().addToast({ type: failures.length ? 'warning' : 'success', title: failures.length ? `${result.name}: ${failures.length} file(s) left out` : `${result.name} is ready`, description: summarizeZipReport(report) });
+        } catch (error) {
+          const cancelled = error instanceof ZipCancelledError;
+          job.errors.push(errorMessage(error));
+          finish(cancelled ? 'CANCELLED' : 'FAILED');
+          if (cancelled) {
+            get().addToast({ type: 'warning', title: isDesktop ? 'Cleaning Cancelled' : 'ZIP Cleaning Cancelled', description: `Nothing was ${isDesktop ? 'saved' : 'downloaded'} for ${name}.` });
+            return false;
+          }
+          notify(`${name} Could Not Be Cleaned`, error);
+          ok = false;
+        }
+      }
+      return ok;
+    });
+  };
   const writeRaw = (file: MetaFile, raw: RawMetadata, edits: NativeEdit[] = []) => edit(file, { kind: 'write', metadata: raw, edits });
   const nothingToDo = (title: string, description: string) => { const empty = !get().files.length; get().addToast({ type: 'info', title: empty ? 'No Images' : title, description: empty ? 'Import images first.' : description }); return Promise.resolve(!empty); };
   const editTag = (id: string, section: string, key: string, value: any, remove = false) => mutate(id, remove ? 'Tag Deleted' : 'Tag Saved', async (file) => {
@@ -493,7 +565,13 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     aiEnabled: false, geminiApiKey: '', selectedModel: DEFAULT_GEMINI_MODEL, isProcessing: false, isImporting: false, processingMessage: '', activeTab: 'inspector', isAiSettingsOpen: false,
     setAiEnabled: (enabled) => { if (!enabled) stopAiBatch(); set({ aiEnabled: enabled }); },
     toggleAI: () => { if (get().aiEnabled) stopAiBatch(); set((state) => ({ aiEnabled: !state.aiEnabled })); },
-    setApiKey: (key) => { if (!key.trim()) stopAiBatch(); set({ geminiApiKey: key.trim() }); }, setSelectedModel: (model) => set({ selectedModel: normalizeGeminiModel(model) }),
+    setApiKey: (key) => {
+      if (!key.trim()) stopAiBatch();
+      if (!isDesktop) { set({ geminiApiKey: key.trim() }); return; }
+      if (key === SAVED_KEY) return;
+      saveKey(key.trim()).then(() => set({ geminiApiKey: key.trim() ? SAVED_KEY : '' }), (error) => notify('API Key Could Not Be Saved', error));
+    },
+    setSelectedModel: (model) => set({ selectedModel: normalizeGeminiModel(model) }),
     setActiveFile: (id) => set({ activeFileId: get().files.some((f) => f.id === id) ? id : get().files[0]?.id || null }),
     setActiveTab: (tab) => set({ activeTab: tab }), setIsAiSettingsOpen: (open) => set({ isAiSettingsOpen: open }),
     toggleSelectFile: (id) => set((state) => ({ selectedFileIds: !state.files.some((f) => f.id === id) ? state.selectedFileIds : state.selectedFileIds.includes(id) ? state.selectedFileIds.filter((value) => value !== id) : [...state.selectedFileIds, id] })),
@@ -634,64 +712,51 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
       zipBehaviour: { ...state.zipBehaviour, ...Object.fromEntries(Object.entries(options).filter(([key, value]) => key in DEFAULT_ZIP_BEHAVIOUR && typeof value === 'boolean')) }
     })),
     zipResults: [],
-    cleanZipArchives: (archives) => {
-      if (!archives.length) return Promise.resolve(false);
-      return run(archives.length === 1 ? `Cleaning ${archives[0].name}…` : `Cleaning ${archives.length} ZIP archives…`, async () => {
-        const { aiCleanLevel: level, aiKeepAttribution: keepAttribution, zipBehaviour } = get();
-        let ok = true;
-        for (const archive of archives) {
-          const { job, signal, publish, finish } = startJob(`Clean ZIP: ${archive.name}`, 'CLEAN_ZIP');
-          let published = 0;
-          try {
-            const result = await runTask({ kind: 'clean-zip', blob: archive, name: archive.name, options: { level, keepAttribution, ...zipBehaviour } }, {
-              signal,
-              onProgress: ({ phase, done, total, current, percent }) => {
-                job.total = total; job.completed = done;
-                job.progress = phase === 'packaging' ? 95 + Math.floor(percent / 20) : total ? Math.min(95, Math.floor((done / total) * 95)) : 0;
-                // Thousands of small files would otherwise re-render the page for every one of them.
-                if (phase === 'cleaning' && Date.now() - published < 100) return;
-                published = Date.now();
-                set({ processingMessage: phase === 'packaging' ? `Packaging ${current}: ${Math.round(percent)}%` : `${archive.name}: ${Math.min(done + 1, total)}/${total} · ${current.split('/').pop()}` });
-                publish();
-              }
-            });
-            const { report } = result, failures = report.entries.filter((entry) => entry.outcome === 'failed');
-            job.total = report.entries.length; job.completed = report.entries.length - failures.length; job.failed = failures.length;
-            job.errors = failures.map((entry) => `${entry.path}: ${entry.note ?? 'Could not be cleaned.'}`);
-            finish(failures.length ? 'FAILED' : 'COMPLETED');
-            set((state) => ({ zipResults: [{ id: uid(), createdAt: Date.now(), source: archive, ...result }, ...state.zipResults].slice(0, ZIP_RESULTS_KEPT) }));
-            if (failures.length) ok = false;
-            // An archive with nothing left in it is not worth a download; the report explains why.
-            if (!report.entries.some((entry) => entry.output)) {
-              get().addToast({ type: 'error', title: `Nothing Left in ${archive.name}`, description: `${summarizeZipReport(report)} Show the files in the cleaned archives list for the reasons.` });
-              continue;
-            }
-            saveAs(result.blob, result.name);
-            get().addToast({ type: failures.length ? 'warning' : 'success', title: failures.length ? `${result.name}: ${failures.length} file(s) left out` : `${result.name} is ready`, description: summarizeZipReport(report) });
-          } catch (error) {
-            const cancelled = error instanceof ZipCancelledError;
-            job.errors.push(errorMessage(error));
-            finish(cancelled ? 'CANCELLED' : 'FAILED');
-            if (cancelled) {
-              get().addToast({ type: 'warning', title: 'ZIP Cleaning Cancelled', description: `Nothing was downloaded for ${archive.name}.` });
-              return false;
-            }
-            notify(`${archive.name} Could Not Be Cleaned`, error);
-            ok = false;
-          }
-        }
-        return ok;
-      });
+    cleanZipArchives: async (archives) => {
+      if (isDesktop) {
+        const items = await diskItems(archives);
+        // Archives without a place on disk, such as one from another web page, are cleaned here like in the web version.
+        if (items.length === archives.length) return get().cleanDiskItems(items);
+      }
+      return cleanFiles(archives.map((archive) => ({
+        name: archive.name, label: `Clean ZIP: ${archive.name}`,
+        clean: async (options, callbacks) => ({ source: archive, ...await runTask({ kind: 'clean-zip', blob: archive, name: archive.name, options }, callbacks) })
+      })), 'ZIP archives');
     },
+    cleanDiskItems: (items) => {
+      const loose = items.filter((item) => item.kind !== 'zip' && item.kind !== 'folder');
+      const groups = [...items.filter((item) => !loose.includes(item)).map((item) => [item]), ...(loose.length ? [loose] : [])];
+      return cleanFiles(groups.map((group) => {
+        const name = group.length === 1 ? group[0].name : `${group.length.toLocaleString('en-US')} files`;
+        return {
+          name, label: `Clean on disk: ${name}`,
+          clean: async (options, { signal, onProgress }) => {
+            const { report, saved } = await cleanOnDisk(group, get().outputFolder, options, { signal, onStep: (step) => onProgress?.({ phase: 'cleaning', percent: 0, ...step }) });
+            return { name: report.output || name, report, saved };
+          }
+        };
+      }), 'items');
+    },
+    outputFolder: null,
+    chooseOutputFolder: async () => {
+      try { const folder = await chooseFolder('Save cleaned copies in'); if (folder) set({ outputFolder: folder }); }
+      catch (error) { notify('Folder Could Not Be Chosen', error); }
+    },
+    resetOutputFolder: () => set({ outputFolder: null }),
     downloadZipResult: async (id) => {
       const item = get().zipResults.find((result) => result.id === id);
       if (!item) return;
+      if (!item.blob) {
+        try { if (item.saved) await showInFolder(item.saved); }
+        catch (error) { notify('Folder Could Not Be Opened', error); }
+        return;
+      }
       try { if (!await isReadable(item.source)) throw new Error('The original ZIP was changed, moved, or deleted, and the cleaned copy still reads unchanged files from it. Clean the ZIP again.'); saveAs(item.blob, item.name); }
       catch (error) { notify('Download Failed', error); }
     },
     downloadZipReport: (id) => {
       const item = get().zipResults.find((result) => result.id === id);
-      if (item) exportFile(zipReportCsv(item.report), 'text/csv;charset=utf-8', item.name.replace(/\.zip$/i, '-report.csv'));
+      if (item) exportFile(zipReportCsv(item.report), 'text/csv;charset=utf-8', `${item.name.replace(/\.[^.]+$/, '')}-report.csv`);
     },
     removeZipResult: (id) => set((state) => ({ zipResults: state.zipResults.filter((result) => result.id !== id) })),
     importZipArchives: async (archives) => {
@@ -779,6 +844,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
       commit(file, { ...file, name: safeFilename(name, file.type) }, 'File Renamed');
     },
     exportSingle: async (id) => {
+      await pendingEdits.get(id);
       const file = get().files.find((f) => f.id === id);
       if (!file) return;
       try { if (!await isReadable(blobOf(file))) throw new Error(SOURCE_CHANGED); saveAs(blobOf(file), safeFilename(file.name, file.type)); }
@@ -812,7 +878,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
   };
 }, {
   name: 'metaforge_storage_v2', storage: persistedStorage, skipHydration: true,
-  partialize: (state) => ({ aiEnabled: state.aiEnabled, geminiApiKey: state.geminiApiKey, selectedModel: state.selectedModel, presets: state.presets, aiCleanLevel: state.aiCleanLevel, aiKeepAttribution: state.aiKeepAttribution, zipBehaviour: state.zipBehaviour }),
+  partialize: (state) => ({ aiEnabled: state.aiEnabled, geminiApiKey: isDesktop ? '' : state.geminiApiKey, selectedModel: state.selectedModel, presets: state.presets, aiCleanLevel: state.aiCleanLevel, aiKeepAttribution: state.aiKeepAttribution, zipBehaviour: state.zipBehaviour }),
   merge: (persisted, current) => {
     const saved = persisted && typeof persisted === 'object' ? persisted as Partial<MetaForgeState> : {};
     const presets: MetadataPreset[] = [];
@@ -822,7 +888,7 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     const geminiApiKey = typeof saved.geminiApiKey === 'string' ? saved.geminiApiKey.trim() : '';
     const selectedModel = normalizeGeminiModel(saved.selectedModel);
     return {
-      ...current, presets, aiEnabled: saved.aiEnabled === true, geminiApiKey, selectedModel: !geminiApiKey && selectedModel.startsWith('gemini-2.5-') ? DEFAULT_GEMINI_MODEL : selectedModel,
+      ...current, presets, aiEnabled: saved.aiEnabled === true, geminiApiKey, selectedModel: !isDesktop && !geminiApiKey && selectedModel.startsWith('gemini-2.5-') ? DEFAULT_GEMINI_MODEL : selectedModel,
       aiCleanLevel: AI_CLEAN_LEVELS.includes(saved.aiCleanLevel as AiCleanLevel) ? saved.aiCleanLevel as AiCleanLevel : current.aiCleanLevel,
       aiKeepAttribution: typeof saved.aiKeepAttribution === 'boolean' ? saved.aiKeepAttribution : current.aiKeepAttribution,
       zipBehaviour: Object.fromEntries(Object.entries(DEFAULT_ZIP_BEHAVIOUR).map(([key, fallback]) => {

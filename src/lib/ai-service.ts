@@ -3,6 +3,9 @@ import { SeoMetadata } from './types';
 import { DEFAULT_GEMINI_MODEL } from './ai-models';
 import { encodeCanvas } from './canvas-encoder';
 import { stripAllMetadataFromBlob } from './metadata-writer';
+import { askGemini } from './desktop';
+
+const isDesktop = process.env.NEXT_PUBLIC_DESKTOP === '1';
 
 export function bufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -92,6 +95,16 @@ export function classifyGeminiError(err: any): Error {
   return new Error('Gemini could not analyze the image. Check your API configuration and try again.');
 }
 
+async function askNatively(request: Parameters<typeof askGemini>[0], signal?: AbortSignal) {
+  const { status, answer } = await new Promise<Awaited<ReturnType<typeof askGemini>>>((resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(new DOMException('Analysis cancelled.', 'AbortError')), { once: true });
+    askGemini(request).then(resolve, reject);
+  });
+  if (status !== 200) throw Object.assign(new Error(answer?.error?.message ?? 'Gemini did not answer.'), { status });
+  const parts: { text?: string; thought?: boolean }[] = answer?.candidates?.[0]?.content?.parts ?? [];
+  return { ...answer, text: parts.filter((part) => !part.thought).map((part) => part.text ?? '').join('') };
+}
+
 export async function generateImageSeoMetadata(
   apiKey: string,
   imageBlob: Blob,
@@ -102,7 +115,6 @@ export async function generateImageSeoMetadata(
     throw new Error('Google Gemini API Key is required. Please add your key in AI Settings.');
   }
 
-  const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
   
   if (signal?.aborted) throw new DOMException('Analysis cancelled.', 'AbortError');
   // Re-encoding removes source metadata before any image is sent to Google.
@@ -125,7 +137,9 @@ Respond in strict JSON format with this exact JSON schema:
 
   let response: any;
   try {
-    response = await ai.models.generateContent({
+    // The desktop app adds the saved key to the request, so the page never sees it.
+    if (isDesktop) response = await askNatively({ model: modelName, prompt, mimeType, image: base64Data }, signal);
+    else response = await new GoogleGenAI({ apiKey: apiKey.trim() }).models.generateContent({
       model: modelName,
       contents: [
         {
