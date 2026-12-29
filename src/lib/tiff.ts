@@ -19,7 +19,7 @@ export interface ExifBlock {
 }
 
 /** Bytes per value for each TIFF type. */
-const TYPE_SIZE: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4 };
+export const TYPE_SIZE: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4 };
 const POINTERS = { exif: 0x8769, gps: 0x8825, interop: 0xa005 };
 const THUMBNAIL_OFFSET = 0x0201, THUMBNAIL_LENGTH = 0x0202;
 /** Directory and strip offsets that would point nowhere once the block is rebuilt. They only occur in raw and TIFF files. */

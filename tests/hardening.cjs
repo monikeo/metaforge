@@ -342,6 +342,22 @@ test('A colour profile with a forged number of translations is reported, not fol
   const good = await reader.scanImageMetadata(profile(1));assert.equal(good.rawMetadata.icc.ProfileDescription, 'P3');assert.equal(good.privacyReport.inspectionWarning, undefined);
   for (const [count, size] of [[100000, 0], [100000, 12], [2, 4]]) assert.match((await reader.scanImageMetadata(profile(count, size))).privacyReport.inspectionWarning ?? '', /could not be read/, `${count} entries of ${size} bytes`);
 });
+test('IPTC that Photoshop stores as whole numbers in TIFF files is read, and a forged count is not followed', async () => {
+  const iptc = Buffer.from([0x1c, 2, 105, 0, 5, ...Buffer.from('Hello'), 0x1c, 2, 80, 0, 3, ...Buffer.from('Ann')]);
+  const photo = blobOf(tiff([[0x010f, 2, ascii('Cam')], [0x83bb, 4, iptc]], [], GPS), 'image/tiff');
+  const scan = await reader.scanImageMetadata(photo);
+  assert.equal(scan.privacyReport.inspectionWarning, undefined);
+  assert.equal(scan.rawMetadata.iptc.Headline, 'Hello');assert.equal(scan.rawMetadata.iptc.Byline, 'Ann');assert.equal(scan.rawMetadata.exif.Make, 'Cam');assert.equal(scan.privacyReport.hasGps, true);
+  // One number means four bytes of IPTC, and not a block of that many bytes.
+  const started = Date.now(), forged = await reader.scanImageMetadata(blobOf(tiff([[0x010f, 2, ascii('Cam')], [0x83bb, 4, Buffer.from([0, 0, 0, 24])]]), 'image/tiff'));
+  assert.equal(forged.rawMetadata.exif.Make, 'Cam');assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
+test('XMP fields are read whatever their prefix is called, and a forged size of an XMP block is not followed', async () => {
+  const labelled = await reader.scanImageMetadata(jpegWith(segment(225, Buffer.concat([Buffer.from('http://ns.adobe.com/xap/1.0/\0'), Buffer.from(xmp('<valueOf:City>Hobart</valueOf:City><dc:toString>Text</dc:toString>'))]))));
+  assert.equal(labelled.rawMetadata.xmp.City, 'Hobart');assert.equal(labelled.rawMetadata.xmp.toString, 'Text');
+  const started = Date.now(), forged = await reader.scanImageMetadata(blobOf(tiff([[0x010f, 2, ascii('Cam')], [0x02bc, 4, Buffer.from([0, 0, 0, 6])]]), 'image/tiff'));
+  assert.equal(forged.rawMetadata.exif.Make, 'Cam');assert.equal(forged.privacyReport.inspectionWarning, undefined);assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+});
 test('PNG text named like a built-in property opens and is cleaned like any other text', async () => {
   for (const key of ['constructor', '__proto__', 'hasOwnProperty', 'toString']) {
     const source = pngWith(textChunk(key, 'Made with Midjourney'), textChunk('Title', 'Kept')), scan = await reader.scanImageMetadata(source);
