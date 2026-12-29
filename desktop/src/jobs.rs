@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::convert::WindowsCodecs;
 
+const FILE: &str = "cleaning-options.json";
+
 /// The options in the form the interface stores them.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -35,18 +37,13 @@ impl Settings {
         let level = Level::parse(&self.level).ok_or_else(|| Stop::Failed(format!("\"{}\" is not a cleaning level.", self.level)))?;
         Ok(Options { level, keep_attribution: self.keep_attribution, escalate: self.escalate, drop_system_files: self.drop_system_files, drop_ai_sidecars: self.drop_ai_sidecars })
     }
-    fn file() -> Option<PathBuf> {
-        crate::data_folder().map(|folder| folder.join("cleaning-options.json"))
-    }
     /// What was last chosen in the window. The right-click menu uses the same options.
     pub fn load() -> Self {
-        Self::file().and_then(|file| fs::read(file).ok()).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        crate::read_settings(FILE)
     }
     pub fn save(&self) -> Result<(), String> {
         self.options().map_err(|stop| stop.to_string())?;
-        let file = Self::file().ok_or("Windows has no folder for the settings.")?;
-        let write = || fs::create_dir_all(file.parent().unwrap_or(&file)).and_then(|()| fs::write(&file, serde_json::to_vec(self).unwrap_or_default()));
-        write().map_err(|error| format!("The cleaning options could not be saved: {error}"))
+        crate::save_settings(FILE, self).map_err(|error| format!("The cleaning options could not be saved: {error}"))
     }
 }
 

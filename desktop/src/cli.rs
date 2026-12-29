@@ -172,7 +172,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "-V" | "--version" => {
-            println!("metaforge-cli {}", env!("CARGO_PKG_VERSION"));
+            println!("metaforge-cli {}", env!("METAFORGE_VERSION"));
             ExitCode::SUCCESS
         }
         _ => {

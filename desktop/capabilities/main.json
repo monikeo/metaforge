@@ -13,6 +13,10 @@
     "allow-set-busy",
     "allow-has-key",
     "allow-save-key",
-    "allow-analyze"
+    "allow-analyze",
+    "allow-update-status",
+    "allow-check-for-updates",
+    "allow-set-automatic-updates",
+    "allow-install-update"
   ]
 }

@@ -1,5 +1,5 @@
-//! The optional Gemini analysis: the only part of the app that uses the network. The interface hands over a small copy of the
-//! picture without metadata, and never sees the saved key.
+//! The optional Gemini analysis. Only this and the search for updates use the network. The interface hands over a small copy of
+//! the picture without metadata, and never sees the saved key.
 
 use std::time::Duration;
 
