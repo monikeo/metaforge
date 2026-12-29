@@ -26,7 +26,7 @@ function indexAt(starts: Float64Array, position: number): number {
 
 /** A list that draws only the rows near the visible part, whatever ancestor scrolls it. Rows may have different heights. */
 export default function VirtualList<T extends { id: string }>({ items, estimate, gap = 8, label, children }: Props<T>) {
-  const list = useRef<HTMLUListElement>(null), observer = useRef<ResizeObserver | null>(null);
+  const list = useRef<HTMLUListElement>(null), watcher = useRef<{ add: (row: Element) => void; remove: (row: Element) => void } | null>(null);
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [range, setRange] = useState({ start: 0, end: DRAW_ALL });
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -60,6 +60,15 @@ export default function VirtualList<T extends { id: string }>({ items, estimate,
     // Drawn in the same frame as the scroll, so a fast scroll never shows an empty list.
     const onScroll = (event: Event) => { if (event.target instanceof Node && event.target.contains(root)) flushSync(update); };
 
+    /*
+     * New row heights change the height of the list, and rows that were not drawn before may appear. The browser takes sizes that
+     * change while they are being reported for an endless loop, so these elements are watched again from the next frame on.
+     */
+    const outside = [root, ...clips], waiting = new Set<Element>();
+    let measuring = false, frame = 0;
+    const watchLater = () => {
+      frame ||= requestAnimationFrame(() => { frame = 0; const nodes = [...waiting]; waiting.clear(); for (const node of nodes) resize.observe(node); });
+    };
     const resize = new ResizeObserver((entries) => {
       const { heights: known, starts: rows, estimate: expected } = latest.current, changed = new Map<string, number>(), { top } = visible();
       let shift = 0;
@@ -71,16 +80,23 @@ export default function VirtualList<T extends { id: string }>({ items, estimate,
         changed.set(id, height);
         if (rows[Number((target as HTMLElement).dataset.index)] + before <= top) shift += height - before;
       }
+      measuring = entries.some(({ target }) => (target as HTMLElement).dataset.row);
+      if (changed.size) for (const node of outside) { resize.unobserve(node); waiting.add(node); }
       flushSync(() => { if (changed.size) setHeights((current) => new Map([...current, ...changed])); update(); });
+      measuring = false;
+      if (waiting.size) watchLater();
       // A row above turned out taller or shorter than expected: keep what is on screen where it is.
       if (shift) (clips.find((clip) => clip.scrollHeight > clip.clientHeight && /auto|scroll/.test(getComputedStyle(clip).overflowY)) ?? document.scrollingElement)?.scrollBy({ top: shift, behavior: 'instant' });
     });
-    observer.current = resize;
-    for (const node of [root, ...clips, ...root.children]) resize.observe(node);
+    watcher.current = {
+      add: (row) => { if (measuring) waiting.add(row); else resize.observe(row); },
+      remove: (row) => { waiting.delete(row); resize.unobserve(row); }
+    };
+    for (const node of [...outside, ...root.children]) resize.observe(node);
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', update);
     return () => {
-      resize.disconnect(); observer.current = null;
+      resize.disconnect(); cancelAnimationFrame(frame); watcher.current = null;
       document.removeEventListener('scroll', onScroll, { capture: true });
       window.removeEventListener('resize', update);
     };
@@ -88,8 +104,8 @@ export default function VirtualList<T extends { id: string }>({ items, estimate,
 
   const watchRow = useCallback((row: HTMLLIElement | null) => {
     if (!row) return;
-    observer.current?.observe(row);
-    return () => { observer.current?.unobserve(row); };
+    watcher.current?.add(row);
+    return () => { watcher.current?.remove(row); };
   }, []);
 
   const complete = items.length <= DRAW_ALL, start = complete ? 0 : Math.min(range.start, items.length), end = complete ? items.length : Math.min(range.end, items.length);
