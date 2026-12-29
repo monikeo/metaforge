@@ -40,6 +40,8 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
  const heading=text=>visible(By.xpath(`//*[self::h1 or self::h2 or self::h3][normalize-space(.)=${JSON.stringify(text)}]`));
  const fill=async(selector,value)=>{
   const element=await css(selector);
+  // With one command per key, Safari can delete the whole word it suggests an ending for. Any text area is affected, on a blank page too.
+  await driver.executeScript('arguments[0].setAttribute("writingsuggestions","false")',element);
   // No modifier keys: a Command key that SafariDriver fails to release would turn every following letter into a shortcut.
   if(await element.getProperty('value')){
    await driver.executeScript('arguments[0].focus();arguments[0].select()',element);
@@ -108,6 +110,25 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
   if(!isIPad)await driver.manage().window().setRect({width:1440,height:1000});
   const capabilities=await driver.getCapabilities();
   console.log(`Native ${isIPad?'iPadOS':'macOS'} Safari ${capabilities.get('browserVersion')}`);
+  // Compares ways to tap, each on its own blank page. Reports only.
+  if(isIPad){
+   const finger=()=>new Pointer('finger-'+Date.now(),Pointer.Type.TOUCH);
+   for(const [name,run] of [
+    ['element click',element=>element.click()],
+    ['mouse pointer',element=>driver.actions().move({origin:element}).press().release().perform()],
+    ['touch, press and release',element=>{const f=finger();return driver.actions({async:true}).insert(f,f.move({origin:element}),f.press(),f.release()).perform()}],
+    ['touch, held 100 ms',element=>{const f=finger();return driver.actions({async:true}).insert(f,f.move({origin:element}),f.press()).pause(100,f).insert(f,f.release()).perform()}],
+    ['touch, held, pause after release',element=>{const f=finger();return driver.actions({async:true}).insert(f,f.move({origin:element}),f.press()).pause(100,f).insert(f,f.release()).pause(300,f).perform()}],
+    ['touch, held, move after release',element=>{const f=finger();return driver.actions({async:true}).insert(f,f.move({origin:element,duration:100}),f.press(0,1,1,0.5)).pause(100,f).insert(f,f.release(),f.move({origin:element,duration:0})).perform()}],
+    ['touch, then released by the driver',async element=>{const f=finger();await driver.actions({async:true}).insert(f,f.move({origin:element}),f.press()).perform();await driver.actions().clear()}],
+    ['element click again',element=>element.click()]])try{
+    await driver.get('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tap</title><button id="target" style="position:fixed;left:40%;top:40%;width:160px;height:60px">Tap</button><script>window.__log=[];for(const type of ["pointerdown","pointerup","pointercancel","touchstart","touchend","touchcancel","mousedown","mouseup","click"])addEventListener(type,event=>window.__log.push(type+":"+event.target.tagName+(event.isTrusted?"":":synthetic")),true)</script>'));
+    let problem='';await run(await css('#target')).catch(error=>{problem=' threw '+error.message.split('\n')[0]});await driver.sleep(1200);
+    const log=await driver.executeScript('return window.__log');
+    console.log('TAP '+(log.some(entry=>entry.startsWith('click:BUTTON'))?'works':'FAILS')+' ['+name+'] '+log.join(' ')+problem);
+    await driver.actions().clear().catch(()=>{});
+   }catch(error){console.log('TAP error ['+name+'] '+error.message.split('\n')[0])}
+  }
   // A blank page tells a driver that delivers no input apart from an app that ignores it.
   await driver.get('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Independent native input check</title><body></body>'));
   await observePage();
@@ -123,21 +144,10 @@ const isIPad=process.env.SAFARI_TARGET==='ipad';
   await driver.wait(async()=>await(await css('#native-key-probe')).getProperty('value')==='Sa',5000,'Native Safari input blocked: SafariDriver did not type into a blank page independent of the app.')
    .catch(async error=>{console.error('Keys received',await driver.executeScript('return window.__qaKeys'));throw error});
   console.log('PASS Safari: independent keyboard input preflight');
-  // Compares fields to find out which of them loses a word that Safari suggests an ending for. Reports only.
-  for(const [name,tag,rewrite,attributes,whole] of [
-   ['text area','textarea',false,'',false],['text area, default value rewritten','textarea',true,'',false],
-   ['text area, rewritten, no suggestions','textarea',true,'writingsuggestions="false"',false],['text area, no suggestions','textarea',false,'writingsuggestions="false"',false],
-   ['text area, sent at once','textarea',false,'',true],['text area, rewritten, sent at once','textarea',true,'',true],
-   ['input','input',false,'',false],['input, default value rewritten','input',true,'',false]])for(let round=1;round<3;round++)try{
-   const text='Safari independent';
-   await driver.get('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><title>Typing</title><'+tag+' id="field" '+attributes+'></'+tag+'><script>const field=document.getElementById("field");window.__log=[];for(const type of ["beforeinput","input","compositionstart","compositionupdate","compositionend"])field.addEventListener(type,event=>window.__log.push([type,event.inputType,event.data,field.value].join("|")));'+(rewrite?'field.addEventListener("input",()=>{const value=field.value;if(field.defaultValue!==value)field.defaultValue=value});':'')+'</script>'));
-   const field=await css('#field');
-   if(whole)await field.sendKeys(text);else for(const character of text){await field.sendKeys(character);await driver.sleep(100)}
-   await driver.sleep(300);
-   const value=await field.getProperty('value');
-   console.log('TYPING '+(value===text?'kept':'LOST')+' ['+name+'] '+JSON.stringify(value));
-   if(value!==text||round===1)console.log('   '+(await driver.executeScript('return window.__log')).slice(-14).join('\n   '));
-  }catch(error){console.log('TYPING error ['+name+'] '+error.message)}
+  if(!isIPad)for(let round=1;round<9;round++){
+   await driver.get('data:text/html;charset=utf-8,'+encodeURIComponent('<!doctype html><title>Repeat</title><textarea id="field"></textarea>'));await observePage();
+   await fill('#field','Safari independent caption').then(()=>console.log('REPEAT '+round+' kept'),error=>console.log('REPEAT '+round+' LOST '+error.message.split('\n')[0]));
+  }
   await driver.get(base);await observePage();
   for(const view of [['dashboard','Dashboard','Home'],['compare','Metadata Compare','Compare'],['presets','Presets Manager','Presets'],['jobs','Batch Processing','More'],['studio','Studio Workstation','Studio']])await nav(...view);
   await nav('dashboard','Dashboard','Home');await nav('presets','Presets Manager','Presets');
