@@ -30,7 +30,12 @@ const answerDialog = (pid, button, seconds = 20) => powershell(`
       $texts = $parts | ForEach-Object { $_.Current.Name } | Out-String
       if ($texts -ne $previous) { $previous = $texts; continue }
       $texts
-      [void][Native.Window]::PostMessage([IntPtr]$button.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK
+      # Windows can drop this message while another program is in front, so it is sent until the dialog box is gone.
+      $target = [IntPtr]$button.Current.NativeWindowHandle
+      for ($n = 0; $n -lt 200 -and [Native.Window]::IsWindowVisible($window); $n++) {
+        if ($n % 10 -eq 0) { [void][Native.Window]::PostMessage($target, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) } # BM_CLICK
+        Start-Sleep -Milliseconds 30
+      }
       exit
     }
     Start-Sleep -Milliseconds 200
