@@ -143,9 +143,9 @@ inApp('files: one Cancel ends a whole queue, at any moment', async (context) => 
     const root = disk(Object.fromEntries(names.map((name) => [name, content])));
     await page.evaluate(([job, delay, isHeld]) => {
       const { fetch } = window; let sent = 0;
-      // On a fast PC, later jobs have already started at that moment. Only what was sent before may be saved.
+      // On a fast PC, later jobs have already started at that moment, and a small one can end before Cancel reaches it. Only what was sent before may be saved.
       const press = () => {
-        window.sentLater = () => sent - before; const before = sent; window.mayBeSaved = isHeld ? before - 1 : before;
+        const before = sent; window.mayBeSaved = before; window.sentLater = () => sent - before;
         [...document.querySelectorAll('#main-content button')].find((item) => item.textContent.trim() === 'Cancel').click();
       };
       window.fetch = async (input, init) => {
