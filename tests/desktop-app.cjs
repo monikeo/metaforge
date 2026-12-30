@@ -143,7 +143,11 @@ inApp('files: one Cancel ends a whole queue, at any moment', async (context) => 
     const root = disk(Object.fromEntries(names.map((name) => [name, content])));
     await page.evaluate(([job, delay, isHeld]) => {
       const { fetch } = window; let sent = 0;
-      const press = () => [...document.querySelectorAll('#main-content button')].find((item) => item.textContent.trim() === 'Cancel').click();
+      // On a fast PC, later jobs have already started at that moment. Only what was sent before may be saved.
+      const press = () => {
+        window.sentLater = () => sent - before; const before = sent; window.mayBeSaved = isHeld ? before - 1 : before;
+        [...document.querySelectorAll('#main-content button')].find((item) => item.textContent.trim() === 'Cancel').click();
+      };
       window.fetch = async (input, init) => {
         if (/\/clean$/.test(input.url ?? input) && ++sent === job) { setTimeout(press, delay); if (isHeld) await new Promise((resolve) => setTimeout(resolve, 80)); }
         return fetch(input, init);
@@ -151,7 +155,9 @@ inApp('files: one Cancel ends a whole queue, at any moment', async (context) => 
     }, [job, delay, isHeld]);
     await choose(context, ON_DISK, names.map((name) => path.join(root, name)));
     await page.getByText('Cleaning Cancelled').waitFor({ timeout: 8000 }).catch(() => { throw new Error(`Cancel ${delay} ms after the start of job ${job} was missed: ${list(root).length - names.length} copies`); });
-    const copies = list(root).length - names.length; saved.push(copies); assert.ok(copies <= (isHeld ? job - 1 : job), `${copies} copies after Cancel in job ${job}`);
+    const copies = list(root).length - names.length; saved.push(copies);
+    const { mayBeSaved, sentLater } = await page.evaluate(() => ({ mayBeSaved: window.mayBeSaved, sentLater: window.sentLater() }));
+    assert.equal(sentLater, 0, 'no job starts after Cancel'); assert.ok(copies <= mayBeSaved, `${copies} copies, but only ${mayBeSaved} jobs had started before Cancel`);
     await wait(150); assert.equal(list(root).length - names.length, copies, 'nothing goes on in the background');
   }
   return `copies that were finished before: ${saved.join(', ')}`;
