@@ -53,12 +53,14 @@ export async function cleanOnDisk(items: DiskItem[], output: DiskItem | null, op
   const { Channel } = await import('@tauri-apps/api/core');
   const job = nextJob++, steps = new Channel<{ done: number; total: number; current: string }>();
   steps.onmessage = (step) => onStep?.(step);
-  const cancel = () => { void call('cancel', { job }); };
+  let isRunning = true;
+  // Right after the start, the app may not know the job yet. Then it is told again.
+  const cancel = async () => { while (isRunning && !await call<boolean>('cancel', { job }).catch(() => true)) await new Promise((resolve) => setTimeout(resolve, 10)); };
   if (signal?.aborted) throw new ZipCancelledError();
   signal?.addEventListener('abort', cancel, { once: true });
   try { return await call<DiskResult>('clean', { job, items: items.map((item) => item.id), output: output?.id ?? null, options, onStep: steps }); }
   catch (error) { throw signal?.aborted ? new ZipCancelledError() : error; }
-  finally { signal?.removeEventListener('abort', cancel); }
+  finally { isRunning = false; signal?.removeEventListener('abort', cancel); }
 }
 export const showInFolder = (item: DiskItem) => call<void>('show_in_folder', { item: item.id });
 

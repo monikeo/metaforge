@@ -133,6 +133,30 @@ inApp('files: 20,000 photos in one ZIP can be cancelled, and nothing is left beh
   assert.deepEqual(list(root), ['many-clean.zip', 'many.zip']);
 });
 
+inApp('files: one Cancel ends a whole queue, at any moment', async (context) => {
+  const { page } = context;
+  const content = await zipOf(Object.fromEntries(Array.from({ length: 300 }, (_, index) => [`p/${index}.jpg`, labelled])));
+  const names = Array.from({ length: 30 }, (_, index) => `set ${index}.zip`), saved = [];
+  // Before the native side knows the job, which is held back for that, and at moments when one job ends and the next starts.
+  for (const [job, delay, isHeld] of [[1, 0, true], [2, 0, true], [1, 0], [1, 40], [1, 60], [2, 1], [2, 45], [2, 65], [3, 50], [3, 70]]) {
+    await openCleaner(page);
+    const root = disk(Object.fromEntries(names.map((name) => [name, content])));
+    await page.evaluate(([job, delay, isHeld]) => {
+      const { fetch } = window; let sent = 0;
+      const press = () => [...document.querySelectorAll('#main-content button')].find((item) => item.textContent.trim() === 'Cancel').click();
+      window.fetch = async (input, init) => {
+        if (/\/clean$/.test(input.url ?? input) && ++sent === job) { setTimeout(press, delay); if (isHeld) await new Promise((resolve) => setTimeout(resolve, 80)); }
+        return fetch(input, init);
+      };
+    }, [job, delay, isHeld]);
+    await choose(context, ON_DISK, names.map((name) => path.join(root, name)));
+    await page.getByText('Cleaning Cancelled').waitFor({ timeout: 8000 }).catch(() => { throw new Error(`Cancel ${delay} ms after the start of job ${job} was missed: ${list(root).length - names.length} copies`); });
+    const copies = list(root).length - names.length; saved.push(copies); assert.ok(copies <= (isHeld ? job - 1 : job), `${copies} copies after Cancel in job ${job}`);
+    await wait(150); assert.equal(list(root).length - names.length, copies, 'nothing goes on in the background');
+  }
+  return `copies that were finished before: ${saved.join(', ')}`;
+});
+
 inApp('files: problems are explained in the list, and the rest is still cleaned', async (context) => {
   const { page } = context;
   await openCleaner(page);

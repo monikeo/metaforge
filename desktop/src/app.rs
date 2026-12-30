@@ -103,11 +103,12 @@ async fn clean(app: AppHandle, job: u32, items: Vec<u32>, output: Option<u32>, o
     let saved = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
     Ok(Response::new(format!("{{\"report\":{},\"saved\":{saved}}}", object_json(&done.report.to_value(), false))))
 }
+/// Returns false for a job that has not started yet, or has ended.
 #[tauri::command]
-fn cancel(running: State<Running>, job: u32) {
-    if let Some(cancel) = running.jobs().get(&job) {
-        cancel.store(true, Ordering::Relaxed);
-    }
+fn cancel(running: State<Running>, job: u32) -> bool {
+    let jobs = running.jobs();
+    let cancel = jobs.get(&job);
+    cancel.inspect(|cancel| cancel.store(true, Ordering::Relaxed)).is_some()
 }
 #[tauri::command]
 async fn show_in_folder(app: AppHandle, item: u32) -> Result<(), String> {

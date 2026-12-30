@@ -478,8 +478,14 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
     return run(works.length === 1 ? `Cleaning ${works[0].name}…` : `Cleaning ${works.length} ${things}…`, async () => {
       // Fixed at the start, so all archives of a job are cleaned in the same way.
       const { aiCleanLevel: level, aiKeepAttribution: keepAttribution, zipBehaviour } = get(), options = { level, keepAttribution, ...zipBehaviour };
-      let ok = true;
-      for (const { name, label, clean } of works) {
+      const cancelledTitle = isDesktop ? 'Cleaning Cancelled' : 'ZIP Cleaning Cancelled';
+      let ok = true, isCancelled = false;
+      for (const [index, { name, label, clean }] of works.entries()) {
+        // Cancel can arrive when an archive is already finished. That copy stays, and nothing else is started.
+        if (isCancelled) {
+          get().addToast({ type: 'warning', title: cancelledTitle, description: `${index} of ${works.length} ${things} were finished before cancelling.` });
+          return false;
+        }
         const { job, signal, publish, finish } = startJob(label, 'CLEAN_ZIP');
         let published = 0;
         try {
@@ -513,12 +519,12 @@ export const useMetaForgeStore = create<MetaForgeState>()(persist((set, get) => 
           job.errors.push(errorMessage(error));
           finish(cancelled ? 'CANCELLED' : 'FAILED');
           if (cancelled) {
-            get().addToast({ type: 'warning', title: isDesktop ? 'Cleaning Cancelled' : 'ZIP Cleaning Cancelled', description: `Nothing was ${isDesktop ? 'saved' : 'downloaded'} for ${name}.` });
+            get().addToast({ type: 'warning', title: cancelledTitle, description: `Nothing was ${isDesktop ? 'saved' : 'downloaded'} for ${name}.` });
             return false;
           }
           notify(`${name} Could Not Be Cleaned`, error);
           ok = false;
-        }
+        } finally { isCancelled = signal.aborted; }
       }
       return ok;
     });
