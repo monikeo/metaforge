@@ -666,5 +666,16 @@ test('ZIP archives: the store cleans them outside the queue, records the job, an
  assert.equal(store.getState().files.find(f=>f.name==='labeled.jpg').aiProvenance.status,'LABELED');
  const unsupported=new File(['<svg/>'],'logo.svg',{type:'image/svg+xml'});assert.equal(await importImageFiles([unsupported]),false);
 });
+test('ZIP archives: Cancel while one is just finishing keeps it and starts no other',async()=>{
+ const S=()=>store.getState(),archives=async(...names)=>Promise.all(names.map(async name=>new File([await zipOf([['notes.txt','hello']])],name,{type:'application/zip'})));
+ // The last step of an archive is the moment after which it can no longer be stopped.
+ const cancelAtTheEnd=async names=>{let pressed=false;const stop=store.subscribe(({processingMessage})=>{if(!pressed&&/^Packaging .*: 100%$/.test(processingMessage)){pressed=true;S().cancelBatch();}});
+  const kept=S().zipResults.length,before=new Set(S().batchJobs.map(job=>job.id));try{const ok=await S().cleanZipArchives(await archives(...names));assert.ok(pressed);return{ok,results:S().zipResults.length-kept,jobs:S().batchJobs.filter(job=>!before.has(job.id)).map(job=>job.status),toast:S().toasts.at(-1)};}finally{stop();}};
+ const queue=await cancelAtTheEnd(['one.zip','two.zip','three.zip']);
+ assert.deepEqual(queue.jobs,['COMPLETED']);assert.equal(queue.results,1);assert.equal(queue.ok,false);
+ assert.equal(queue.toast.title,'ZIP Cleaning Cancelled');assert.equal(queue.toast.description,'1 of 3 ZIP archives were finished before cancelling.');
+ const single=await cancelAtTheEnd(['only.zip']);assert.deepEqual(single.jobs,['COMPLETED']);assert.equal(single.ok,true);assert.equal(single.toast.title,'only-clean.zip is ready');
+ assert.equal(S().isProcessing,false);assert.equal(await S().cleanZipArchives(await archives('next.zip')),true,'the next run is not affected');
+});
 
 (async()=>{let failures=0;for(const {name,run} of tests){try{await run();console.log(`PASS ${name}`);}catch(e){failures++;console.error(`FAIL ${name}\n${e.stack}`);}}console.log(`${tests.length-failures}/${tests.length} passed`);process.exit(failures?1:0);})();
