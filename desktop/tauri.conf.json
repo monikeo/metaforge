@@ -38,7 +38,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFDNjczNTAxOEQ0MzNBMkIKUldRck9rT05BVFZuSEE3VlhFR1ZwcElOUE1sWTRyWnNhZXRvRjlqSmJYeVNaOTdRdk9zdTVJU20K",
       "endpoints": ["https://github.com/monikeo/metaforge/releases/latest/download/latest.json"],
       "requireSignedVersion": true
     }
